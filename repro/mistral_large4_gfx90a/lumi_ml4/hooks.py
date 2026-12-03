@@ -188,7 +188,9 @@ def _indexer_cache_spec(module) -> None:
     The indexer's norms use upstream's LayerNorm (parameter dtype argument)."""
     from .compat import LayerNorm, indexer_cache_spec
 
-    module.MistralIndexerCache.get_kv_cache_spec = indexer_cache_spec
+    cls = module.MistralIndexerCache
+    cls.get_kv_cache_spec = indexer_cache_spec
+    cls.__abstractmethods__ = frozenset(cls.__abstractmethods__ - {"get_kv_cache_spec"})
     module.LayerNorm = LayerNorm
 
 
