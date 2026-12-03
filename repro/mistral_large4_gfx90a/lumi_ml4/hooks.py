@@ -206,7 +206,24 @@ def _fusions(module) -> None:
     module.fusion_enabled = fusion_enabled
 
 
+_VISION_PREFIXES = ("vision_encoder.", "vision_language_adapter.", "patch_merger.",
+                    "pre_mm_projector_norm.")
+
+
+def _skip_vision_weights(module) -> None:
+    """Language model only: the checkpoint's vision tower and adapter tensors have no
+    parameters here (upstream's multimodal wrapper takes them)."""
+    stock = module._load_weights
+
+    def _load_weights(model, mistral_model, weights):
+        return stock(model, mistral_model,
+                     ((n, w) for n, w in weights if not n.startswith(_VISION_PREFIXES)))
+
+    module._load_weights = _load_weights
+
+
 VENDORED_HOOKS = {
+    "vllm.models.mistral.mistral_large4.amd.model": [_skip_vision_weights],
     "vllm.models.mistral.amd.ops": [_fusions],
     "vllm.transformers_utils.configs.mistral": [_language_model_only],
     "vllm.models.mistral.amd.attention": [_mistral_mla],
