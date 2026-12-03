@@ -1,4 +1,4 @@
-# Mistral Large 4 on LUMI-G (MI250X, gfx90a): phase 0
+# Mistral Large 4 on LUMI-G (MI250X, gfx90a)
 
 Goal: serve Mistral Large 4, Mistral's open-weight frontier model (~1T parameters, 52B
 active), on LUMI-G through a plugin on LAIF's vLLM 0.26. The plugin follows the
@@ -6,11 +6,12 @@ DeepSeek-V4.1 port (`prod/deepseek-v41-gfx90a`, development on `exp/deepseek-v41
 The checkpoint is AMD's Quark MXFP4 build, run on **2 nodes (16 GCDs)**, language model
 only.
 
-> **Status (2026-12-03): phase 0 (no GPU) says go.** The model's attention is the
-> DeepSeek-V3.2 sparse-MLA design that vLLM 0.26 already has, with a few additions. Its
-> only ROCm kernels are aiter's, so the port is mainly a gfx90a backend for sparse MLA and
-> the indexer. It adapts V4.1's Triton kernels, which already read the same FP8 cache
-> layouts. Phase 1 (one GCD, tiny model) is next.
+> **Status (2026-12-03): phase 1 done; phase 2 (full model, 2 nodes) running.** The
+> 8-layer tiny model (every layer kind, Quark MXFP4 experts, FP8 dense layers) runs end to
+> end on one GCD in eager mode and with breakable CUDA graphs, with a bf16 or FP8 latent
+> cache. The kernel tests pass against torch. Phase 0 said go: the model's attention is
+> the DeepSeek-V3.2 sparse-MLA design that vLLM 0.26 already has, with a few additions,
+> and its only ROCm kernels are aiter's.
 
 ## The checkpoint
 
@@ -144,19 +145,30 @@ unchanged. The `lumi_ml4` plugin (`lumi_ml4/`) has:
 | `MLAAttention` | `compat.MistralMLA`: 0.26's layer plus `kv_sharing_target_layer_name`. Both 0.26 runners already alias a sharing layer's cache. Its write is made a no-op, since its latent inputs are zeros |
 | indexer | 0.26's `SparseAttnIndexer` and ROCm op, registered without aiter. Its steps are Triton insert and gather plus compiled top-k, and the logits run on V4.1's Triton kernels (`mqa_logits.py`, `paged_logits.py`). 0.26 writes the same 16×16 SHUFFLE layout |
 | sparse MLA | 0.26's `ROCM_AITER_MLA_SPARSE` keeps its slot lists. `sparse_mla.py` provides a builder without aiter's persistent plan and a split-K Triton sparse-MQA kernel in place of `mla_decode_fwd`: bf16 or FP8 (per-tensor) latent cache, heads unpadded |
-| quantization | the Quark MXFP4 experts are made W4A16 (`input_tensors` dropped), which goes to `triton_unfused` |
+| quantization | the Quark MXFP4 experts are made W4A16 (`input_tensors` dropped), which goes to `triton_unfused`. The FP8 dense layers (`wq`, `wo`, indexer `wq_b`, shared experts, layer 0's MLP: per-block [128, 128] weights, dynamic per-128 inputs) have no 0.26 Quark scheme: `fp8_block.py` adds one that dequantises to bf16 at load and rounds the inputs through FP8 per 128 columns before a bf16 GEMM, as V4.1's `bf16_linear.py` does (gfx90a has no FP8 units) |
 | HiSparse, monokernel | stubbed: never enabled |
+| 0.26 API gaps | `ROCMAiterMLASparseMetadata` gets decode/prefill counts (every token goes through `forward_mqa`), the indexer norms use upstream's `LayerNorm` (parameter dtype), the indexer cache's `get_kv_cache_spec` is filled in, the vision tower's tensors are skipped at load |
 
 Upstream asserts `pipeline_parallel_size == 1`, so TP16 + EP is the layout. TP8 × PP2
 would need PP support added to the model.
 
 Bring-up tools:
 - `check_import.py`: plugin, model class, backend and `params.json` adaptation.
-- `tests/test_sparse_mla.py`: kernel against torch.
+- `tests/test_sparse_mla.py`, `tests/test_fp8_block.py`: kernels against torch.
 - `make_tiny_config.py` + `run_tiny.py`: an 8-layer model with every layer kind, run end
   to end.
 - `serve_2node.sh`: the full model on 2 nodes, with smoke, GSM8K, needles and
   decode-vs-prefill checks from `eval/`.
+
+## Phase 1 results (one GCD, dev-g job 24231631)
+
+| check | result |
+|---|---|
+| `tests/test_sparse_mla.py` (T 1–300, H 1–64, top-k ≤ 2048, bf16 and FP8 cache) | all within 7.8e-3 of torch. bf16: 103 µs at T=1 and 207 µs at T=64 (H=4, L=2048); FP8 is 2× slower at T ≥ 64 (software decode) |
+| `tests/test_fp8_block.py` | FP8 rounding matches torch's e4m3 cast except exact ties (~0.1 % of bf16 inputs, one step) |
+| `run_tiny.py` eager / graphs × KV auto / fp8 | all four: finite logprobs on 7-, 302- and 3 002-token prompts |
+
+Dummy weights do not test numerics end to end: phase 2's GSM8K does.
 
 ## Verdict
 
@@ -170,7 +182,7 @@ Go. The port is about as large as V4.1's, but a different kind of work:
 ## Plan
 
 0. ✅ Static de-risking (this section).
-1. One GCD, tiny model: a `make_tiny_config.py` 8-layer random-weight model covering the
+1. ✅ One GCD, tiny model: a `make_tiny_config.py` 8-layer random-weight model covering the
    dense / MoE, rope / NoPE, full / shared indexer, own / borrowed KV layers and Quark
    MXFP4 experts. Build the `lumi_ml4` plugin: loader, vendor, grafts, gfx90a sparse-MLA
    backend and indexer op. Test kernels against torch references, then run end to end
