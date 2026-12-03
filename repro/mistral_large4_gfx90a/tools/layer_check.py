@@ -58,11 +58,16 @@ def make(ckpt: str, out: str) -> None:
 
 
 def capture(model_dir: str, out: str) -> None:
-    os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")  # model in this process
+    tp = int(os.environ.get("LC_TP", "1"))  # >1: TP + EP, as served; rank 0's capture
+    if tp == 1:
+        os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")  # model in this process
+    else:
+        os.environ.setdefault("VLLM_ALLOW_INSECURE_SERIALIZATION", "1")  # hooks to workers
     from vllm import LLM, SamplingParams
 
     llm = LLM(model=model_dir, tokenizer_mode="mistral", config_format="mistral",
-              load_format="mistral", dtype="bfloat16", tensor_parallel_size=1,
+              load_format="mistral", dtype="bfloat16", tensor_parallel_size=tp,
+              enable_expert_parallel=tp > 1,
               max_model_len=4096, max_num_seqs=4, max_num_batched_tokens=4096,
               gpu_memory_utilization=0.85, moe_backend="triton_unfused", enforce_eager=True,
               enable_prefix_caching=False)
