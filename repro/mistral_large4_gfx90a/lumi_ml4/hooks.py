@@ -182,7 +182,20 @@ def _indexer_cache_spec(module) -> None:
     module.MistralIndexerCache.get_kv_cache_spec = indexer_cache_spec
 
 
+def _fusions(module) -> None:
+    """Upstream's fused indexer K-cache writer (fusion "indexer_k_cache") writes with
+    main's layout helpers and skips 0.26's insert; keep 0.26's writer, which the
+    gather and logits readers here are matched to. The other fusions are plain Triton."""
+    stock = module.fusion_enabled
+
+    def fusion_enabled(name: str) -> bool:
+        return name != "indexer_k_cache" and stock(name)
+
+    module.fusion_enabled = fusion_enabled
+
+
 VENDORED_HOOKS = {
+    "vllm.models.mistral.amd.ops": [_fusions],
     "vllm.transformers_utils.configs.mistral": [_language_model_only],
     "vllm.models.mistral.amd.attention": [_mistral_mla],
     "vllm.models.mistral.amd.indexer": [_indexer_cache_spec],
