@@ -206,9 +206,6 @@ def install() -> None:
     m.ROCMAiterMLASparseBackend.get_builder_cls = staticmethod(lambda: builder_cls)
     m.ROCMAiterMLASparseBackend.get_impl_cls = staticmethod(lambda: impl_cls)
     m.ROCMAiterMLASparseBackend._lumi_ml4 = True
-    # 0.26's MLA cache write reads attn_metadata.num_decode_tokens (for PCP only, where
-    # None means "no gather"); the sparse metadata has no such field.
-    m.ROCMAiterMLASparseMetadata.num_decode_tokens = None
 
 
 def _backend_classes(m):
@@ -263,7 +260,7 @@ def _backend_classes(m):
             torch.cumsum(sparse_seqlen, dim=0,
                          out=self.paged_kv_indptr[1:num_tokens + 1])
             self.paged_kv_indptr[num_tokens + 1:].fill_(self.paged_kv_indptr[num_tokens])
-            return m.ROCMAiterMLASparseMetadata(
+            md = m.ROCMAiterMLASparseMetadata(
                 num_reqs=cm.num_reqs, max_query_len=cm.max_query_len,
                 max_seq_len=cm.max_seq_len, num_actual_tokens=cm.num_actual_tokens,
                 query_start_loc=cm.query_start_loc, slot_mapping=cm.slot_mapping,
@@ -278,6 +275,12 @@ def _backend_classes(m):
                 work_meta_data=None, work_indptr=None, work_info_set=None,
                 reduce_indptr=None, reduce_final_map=None, reduce_partial_map=None,
             )
+            # 0.26's MLAAttention.forward_impl splits tokens into MQA (decode) and MHA
+            # (prefill) by these counts. Sparse MLA has no MHA prefill path here: every
+            # token, prefill included, goes through forward_mqa over its top-k.
+            md.num_decodes, md.num_prefills = cm.num_reqs, 0
+            md.num_decode_tokens = cm.num_actual_tokens
+            return md
 
     class Impl(m.ROCMAiterMLASparseImpl):
         """0.26's impl with sparse_mla_fwd in place of aiter's mla_decode_fwd; the query
