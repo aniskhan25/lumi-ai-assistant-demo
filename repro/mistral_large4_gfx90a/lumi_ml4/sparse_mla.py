@@ -206,6 +206,9 @@ def install() -> None:
     m.ROCMAiterMLASparseBackend.get_builder_cls = staticmethod(lambda: builder_cls)
     m.ROCMAiterMLASparseBackend.get_impl_cls = staticmethod(lambda: impl_cls)
     m.ROCMAiterMLASparseBackend._lumi_ml4 = True
+    # 0.26's MLA cache write reads attn_metadata.num_decode_tokens (for PCP only, where
+    # None means "no gather"); the sparse metadata has no such field.
+    m.ROCMAiterMLASparseMetadata.num_decode_tokens = None
 
 
 def _backend_classes(m):
