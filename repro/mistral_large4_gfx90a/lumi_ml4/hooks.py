@@ -50,6 +50,20 @@ def _fused_moe_factory(module) -> None:
     module.FusedMoEFactory = FusedMoEFactory
 
 
+def _indexer_reserve(module) -> None:
+    """The indexer's profile run reserves its decode-logits workspace. Off gfx942/950 it
+    sizes it for the per-head torch fallback, [heads, tokens, max_model_len] fp32: 16 GiB
+    at 32 heads x 4096 tokens x 32k, which left 3 GiB per GCD for KV. The Triton paged
+    logits (_indexer_logits) write [tokens, max_model_len], as aiter's do."""
+    from vllm.platforms import current_platform
+
+    if not current_platform.is_rocm():
+        return
+    _source_patch(module, "rocm_aiter_sparse_attn_indexer",
+                  "        if _ON_GFX942 or _ON_GFX950:\n            workspace_manager",
+                  "        if True:  # lumi_ml4: Triton paged logits\n            workspace_manager")
+
+
 def _indexer_op(module) -> None:
     """Register 0.26's ROCm sparse indexer op without aiter. Every step in it has a
     non-aiter path: Triton cache insert and gather, the compiled top-k, and the MQA logits,
@@ -148,7 +162,7 @@ HOOKS = {name: [graft.apply] for name in graft.GRAFTS}
 HOOKS["vllm.v1.kv_cache_interface"].append(_kv_layer_config)
 HOOKS.setdefault("vllm.model_executor.layers.fused_moe", []).append(_fused_moe_factory)
 HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
-    [_indexer_op, _indexer_logits])
+    [_indexer_reserve, _indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
 HOOKS.setdefault("vllm.model_executor.layers.quantization.quark.quark", []).append(_quark_fp8_block)
 
