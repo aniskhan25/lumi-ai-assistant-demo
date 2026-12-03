@@ -169,6 +169,29 @@ def _mla_kv_sharing(module) -> None:
                   "if isinstance(attn_module, (Attention, MLAAttention)) and (")
 
 
+def _kv_sharing_groups(module) -> None:
+    """With per-layer specs in one group (UniformTypeKVCacheSpecs: latent + indexer
+    caches) 0.26 adds a sharing layer to the group's layer_names only, and the runner's
+    spec lookup then fails; give it its source layer's spec. Hook on vllm.v1.worker.utils,
+    before gpu_model_runner imports the function."""
+    from vllm.v1.kv_cache_interface import UniformTypeKVCacheSpecs
+
+    stock = module.add_kv_sharing_layers_to_kv_cache_groups
+
+    def add_kv_sharing_layers_to_kv_cache_groups(shared_kv_cache_layers, kv_cache_groups,
+                                                 *args, **kwargs):
+        stock(shared_kv_cache_layers, kv_cache_groups, *args, **kwargs)
+        for group in kv_cache_groups:
+            spec = group.kv_cache_spec
+            if isinstance(spec, UniformTypeKVCacheSpecs):
+                for name in group.layer_names:
+                    if name in shared_kv_cache_layers and name not in spec.kv_cache_specs:
+                        spec.kv_cache_specs[name] = spec.kv_cache_specs[
+                            shared_kv_cache_layers[name]]
+
+    module.add_kv_sharing_layers_to_kv_cache_groups = add_kv_sharing_layers_to_kv_cache_groups
+
+
 PROMPT_LOGPROBS_ROWS = 512  # LUMI_ML4_PROMPT_LOGPROBS_ROWS overrides (tests)
 _PROMPT_LOGPROBS_SLICES = """\
 for _lo in range(0, num_logits, _LUMI_PROMPT_LOGPROBS_ROWS):
@@ -228,6 +251,7 @@ HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
     [_indexer_reserve, _indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
 HOOKS.setdefault("vllm.model_executor.layers.quantization.quark.quark", []).append(_quark_fp8_block)
+HOOKS.setdefault("vllm.v1.worker.utils", []).append(_kv_sharing_groups)
 HOOKS.setdefault("vllm.v1.worker.gpu_model_runner", []).extend(
     [_prompt_logprobs_slices, _mla_kv_sharing])
 
