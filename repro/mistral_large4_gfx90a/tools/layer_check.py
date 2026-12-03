@@ -57,6 +57,27 @@ def make(ckpt: str, out: str) -> None:
 # ---------------------------------------------------------------------- capture
 
 
+def arm(model):
+    model._lumi_cap = {}
+    for i, layer in enumerate(model.model.layers):
+        for part in ("self_attn", "mlp"):
+            def hook(mod, args, kwargs, output, key=f"{i}.{part}"):
+                if key in model._lumi_cap:
+                    return
+                a = list(args) + list(kwargs.values())
+                model._lumi_cap[key] = {
+                    "args": [t.detach().float().cpu() if isinstance(t, torch.Tensor)
+                             else None for t in a],
+                    "out": output.detach().float().cpu()}
+            getattr(layer, part).register_forward_hook(hook, with_kwargs=True)
+    return True
+
+
+def captures(model):
+    return model._lumi_cap
+
+
+
 def capture(model_dir: str, out: str) -> None:
     tp = int(os.environ.get("LC_TP", "1"))  # >1: TP + EP, as served; rank 0's capture
     if tp == 1:
@@ -73,25 +94,12 @@ def capture(model_dir: str, out: str) -> None:
               enable_prefix_caching=False)
     ids = llm.get_tokenizer().encode(PROMPT)
 
-    def arm(model):
-        model._lumi_cap = {}
-        for i, layer in enumerate(model.model.layers):
-            for part in ("self_attn", "mlp"):
-                def hook(mod, args, kwargs, output, key=f"{i}.{part}"):
-                    if key in model._lumi_cap:
-                        return
-                    a = list(args) + list(kwargs.values())
-                    model._lumi_cap[key] = {
-                        "args": [t.detach().float().cpu() if isinstance(t, torch.Tensor)
-                                 else None for t in a],
-                        "out": output.detach().float().cpu()}
-                getattr(layer, part).register_forward_hook(hook, with_kwargs=True)
-        return True
+    import tools.layer_check as lc  # importable in workers: pickled by reference
 
-    llm.apply_model(arm)
+    llm.apply_model(lc.arm)
     res = llm.generate([{"prompt_token_ids": ids}],
                        SamplingParams(max_tokens=8, temperature=0.0))
-    caps = llm.apply_model(lambda m: m._lumi_cap)[0]
+    caps = llm.apply_model(lc.captures)[0]
     torch.save({"ids": ids, "caps": caps, "gen": list(res[0].outputs[0].token_ids)}, out)
     print("captured", sorted(caps), "prompt", len(ids), "gen", repr(res[0].outputs[0].text))
 
