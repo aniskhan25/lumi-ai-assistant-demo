@@ -114,7 +114,7 @@ fi
 if [ "${PROBE:-1}" = 1 ]; then
   "${RUN[@]}" python "${HERE}/eval/probe.py" --base-url "${URL}" --model ml4 \
     --gsm8k-parquet "${GSM8K}" --gsm8k-n "${PROBE_GSM8K_N:-200}" \
-    --gsm8k-max-tokens "${PROBE_GSM8K_TOKENS:-4096}" --concurrency "${PROBE_CONC:-64}" --out "${LOG}/probe.json" || STATUS=1
+    --gsm8k-max-tokens "${PROBE_GSM8K_TOKENS:-4096}" --concurrency "${PROBE_CONC:-64}" --timeout 3600 --out "${LOG}/probe.json" || STATUS=1
 fi
 if [ "${LONG:-0}" = 1 ]; then
   "${RUN[@]}" python "${HERE}/eval/long_context_check.py" "${URL}" ml4 "${GSM8K}" ${LONG_LENGTHS:-16000 31000} \

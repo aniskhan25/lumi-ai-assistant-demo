@@ -121,6 +121,7 @@ def main():
     p.add_argument("--gsm8k-n", type=int, default=200)
     p.add_argument("--concurrency", type=int, default=16)
     p.add_argument("--gsm8k-max-tokens", type=int, default=1024)
+    p.add_argument("--timeout", type=int, default=900, help="per request, seconds")
     p.add_argument("--out", required=True)
     a = p.parse_args()
 
@@ -150,7 +151,7 @@ def main():
         gold = ans.split("####")[-1].strip().replace(",", "")
         prompt = (q + "\n\nSolve the problem step by step. "
                   "End your reply with a line of the form 'Answer: <number>'.")
-        r = chat(a.base_url, a.model, prompt, a.gsm8k_max_tokens)
+        r = chat(a.base_url, a.model, prompt, a.gsm8k_max_tokens, timeout=a.timeout)
         pred = last_number(r["text"])
         try:
             ok = pred is not None and float(pred) == float(gold)

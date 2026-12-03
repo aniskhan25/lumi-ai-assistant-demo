@@ -6,12 +6,11 @@ DeepSeek-V4.1 port (`prod/deepseek-v41-gfx90a`, development on `exp/deepseek-v41
 The checkpoint is AMD's Quark MXFP4 build, run on **2 nodes (16 GCDs)**, language model
 only.
 
-> **Status (2026-12-03): phase 1 done; phase 2 (full model, 2 nodes) running.** The
-> 8-layer tiny model (every layer kind, Quark MXFP4 experts, FP8 dense layers) runs end to
-> end on one GCD in eager mode and with breakable CUDA graphs, with a bf16 or FP8 latent
-> cache. The kernel tests pass against torch. Phase 0 said go: the model's attention is
-> the DeepSeek-V3.2 sparse-MLA design that vLLM 0.26 already has, with a few additions,
-> and its only ROCm kernels are aiter's.
+> **Status (2026-12-03): phase 2 done, correct on 2 nodes (eager).** Mistral Large 4
+> (Quark MXFP4) serves on 16 GCDs with TP16 + EP: all 184 GSM8K answers that finished
+> are right (16 more hit the probe's client timeout while still reasoning), needles 6/6 at
+> 16k and 31k, decode agrees with prefill. 210k KV tokens per GCD at util 0.85. Next: phase 3
+> (CUDA graphs, FP8 cache, speed).
 
 ## The checkpoint
 
@@ -170,6 +169,34 @@ Bring-up tools:
 
 Dummy weights do not test numerics end to end: phase 2's GSM8K does.
 
+## Phase 2 results (2 nodes, TP16 + EP, eager, bf16 latent cache, util 0.85)
+
+Final run: job 24235932 (commit 544c81c8). Weights 36.87 GiB per GCD, load 165 s, ready
+in about 6 min, KV cache 15.35 GiB = 210 240 tokens per GCD (6.4 × 32k requests).
+
+| check | result |
+|---|---|
+| smoke (short, 3k, 12k, 256-token decode) | 12/12 |
+| GSM8K 200, greedy, chat template default (reasoning on), 4 096 tokens | 184/184 answered correct; 16 empty: client timeout at 900 s (64 concurrent at ~3 tok/s each in eager) |
+| needles, 16k and 31k × 10 / 50 / 90 % | 6/6 |
+| decode vs prefill, 7 prompts of 28–20 052 tokens, 256 generated | mean \|Δ logprob\| 0.008–0.042, no token over 0.61 |
+| gold-answer NLL, 5 GSM8K answers | 1.09–2.05 nats/token |
+
+What it took after phase 1, each found on the full model:
+
+| symptom | cause | fix (lumi_ml4) |
+|---|---|---|
+| no Quark scheme for the dense layers | 0.26 has no FP8 per-block [128, 128] Quark scheme | `fp8_block.py`: dequantise to bf16, round activations through FP8 per 128 |
+| `text_config` errors at start-up | the checkpoint's HF `config.json` came in as defaults and made the config multimodal | `_language_model_only` drops its multimodal keys |
+| KV cache 3 GiB per GCD | the indexer's profile run reserved the torch fallback's 16 GiB workspace | `_indexer_reserve`: the Triton paged logits' size |
+| engine OOM on prompt logprobs | logits + fp32 log-softmax over the 204 800 vocabulary, 3.1 GiB each per 4 096 tokens, unprofiled | `_prompt_logprobs_slices`: 512 positions at a time (bit-identical) |
+| GSM8K 25 %, fluent text with wrong arithmetic | 0.26's runner shares a layer's KV cache only for `Attention`, not `MLAAttention`: layers 39, 43, …, 71 read private caches nothing writes (zeros). Tell-tale: KV bytes per token were 72 latent layers', not 63 | `_mla_kv_sharing`, `_kv_sharing_groups`; `run_tiny.py` now checks the aliasing |
+
+`tools/layer_check.py` located the last one by elimination: it runs the first 4 real layers
+(dense, MoE, rope, NoPE) and compares each attention and MLP output with plain torch from
+the raw safetensors. All within 0.2–1.8 % at TP1 and at TP8 + EP, so kernels,
+quantisation, sharding and routing were right and only the shared-KV layers were left.
+
 ## Verdict
 
 Go. The port is about as large as V4.1's, but a different kind of work:
@@ -187,7 +214,7 @@ Go. The port is about as large as V4.1's, but a different kind of work:
    MXFP4 experts. Build the `lumi_ml4` plugin: loader, vendor, grafts, gfx90a sparse-MLA
    backend and indexer op. Test kernels against torch references, then run end to end
    eager and with breakable CUDA graphs.
-2. Full model on 2 nodes: `stage_flash.sh`, then a 2-node serve with TP16 + EP using the
+2. ✅ Full model on 2 nodes: `stage_flash.sh`, then a 2-node serve with TP16 + EP using the
    `exp/aitta-best-configs` multi-node launcher. Needs `FI_MR_CACHE_MONITOR=userfaultfd`,
    a private `/dev/shm` and a node-local Triton cache. Check GSM8K 200, needles at
    16k / 64k, and decode against prefill.
