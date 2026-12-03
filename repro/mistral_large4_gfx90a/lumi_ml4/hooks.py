@@ -31,6 +31,13 @@ def _source_patch(module, name, old, new, extra_globals=None) -> None:
 # ---------------------------------------------------------------- 0.26 modules
 
 
+def _quark_fp8_block(module) -> None:
+    """Quark FP8 per-block [128, 128] dense linears (no 0.26 scheme): see fp8_block.py."""
+    from . import fp8_block
+
+    fp8_block.install(module)
+
+
 def _fused_moe_factory(module) -> None:
     """Upstream builds MoE layers through FusedMoEFactory(**kw); its arguments for Mistral
     Large 4 (gate, shared_experts, router_logits_dtype, ...) are all 0.26 FusedMoE's."""
@@ -143,6 +150,7 @@ HOOKS.setdefault("vllm.model_executor.layers.fused_moe", []).append(_fused_moe_f
 HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
     [_indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
+HOOKS.setdefault("vllm.model_executor.layers.quantization.quark.quark", []).append(_quark_fp8_block)
 
 
 # ------------------------------------------------------------- vendored modules
