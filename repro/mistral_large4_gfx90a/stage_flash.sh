@@ -15,7 +15,8 @@ set -euo pipefail
 REPO="${REPO:-amd/Mistral-Large-4-1T-A52B-Quark-MXFP4}"
 DST="${DST:-/flash/${SLURM_JOB_ACCOUNT}/${USER}/Mistral-Large-4-1T-A52B-Quark-MXFP4}"
 BASE=/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif
-mkdir -p "${DST}"
+mkdir -p "${DST}" "${HF_HOME:-/scratch/${SLURM_JOB_ACCOUNT}/${USER}/hf-cache}"
+module load Local-LAIF lumi-aif-singularity-bindings  # binds /scratch, /projappl
 export HF_HUB_ENABLE_HF_TRANSFER=0 HF_XET_HIGH_PERFORMANCE=1
 export HF_HOME="/scratch/${SLURM_JOB_ACCOUNT}/${USER}/hf-cache"
 singularity exec -B "/flash/${SLURM_JOB_ACCOUNT}" "${BASE}" \
