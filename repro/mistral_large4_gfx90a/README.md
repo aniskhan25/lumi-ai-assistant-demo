@@ -1,0 +1,166 @@
+# Mistral Large 4 on LUMI-G (MI250X, gfx90a): phase 0
+
+Goal: serve Mistral Large 4, Mistral's open-weight frontier model (~1T parameters, 52B
+active), on LUMI-G through a plugin on LAIF's vLLM 0.26. The plugin follows the
+DeepSeek-V4.1 port (`prod/deepseek-v41-gfx90a`, development on `exp/deepseek-v41-gfx90a`).
+The checkpoint is AMD's Quark MXFP4 build, run on **2 nodes (16 GCDs)**, language model
+only.
+
+> **Status (2026-12-03): phase 0 (no GPU) says go.** The model's attention is the
+> DeepSeek-V3.2 sparse-MLA design that vLLM 0.26 already has, with a few additions. Its
+> only ROCm kernels are aiter's, so the port is mainly a gfx90a backend for sparse MLA and
+> the indexer. It adapts V4.1's Triton kernels, which already read the same FP8 cache
+> layouts. Phase 1 (one GCD, tiny model) is next.
+
+## The checkpoint
+
+`amd/Mistral-Large-4-1T-A52B-Quark-MXFP4` (created 2026-10-13, sha 793c850b): 54
+`consolidated-*` shards, 577.9 GB, Mistral format (`params.json`, `tekken.json`). AMD
+reports 99–100 % of the FP8 model's scores (GPQA, AIME26, MMLU-Pro, AA-LCR …).
+
+- **Routed experts** (`layers.N.experts.E.w{1,2,3}`, 71 × 128): OCP MXFP4 weights (group
+  32, e8m0 scales, `pack_method: reorder`) and *dynamic MXFP4 activations* (W4A4).
+- **Everything else** keeps the base precision. That is FP8 e4m3 with 128-blocks for
+  `wq`, `wo`, `indexer.wq_b`, the shared experts and the dense layer 0. `wkv_a_with_mqa`,
+  `wkv_b`, `indexer.wk` / `weights_proj`, `gate`, `output` and DSpark stay bf16.
+- The weight index also lists `lerope.alpha` (one tensor shared by all layers, see below)
+  and `ssmax_scaling.{s,b}` per attention layer and per indexer.
+
+The original `mistralai/Mistral-Large-4-1T-A52B` is 1.06 TB of block FP8. That needs 4
+nodes, and FP8 MoE on gfx90a was ~7× slower than INT4 for DeepSeek-R1 (survey branch).
+
+### Memory (16 GCDs, TP16 + EP)
+
+| | per GCD |
+|---|---|
+| experts, MXFP4 (~547 GB / 16) | ~34 GB |
+| attention, shared experts, dense layer 0, embeddings, head (~19B params as bf16, sharded) | ~3 GB |
+| left at `--gpu-memory-utilization 0.92` for KV, activations, graphs | ~20 GB |
+
+MLA's latent KV is replicated across TP ranks. 63 layers own a cache (9 borrow layer 35's),
+at 656 B a token in the `fp8_ds_mla` layout, plus the indexer keys of 44 layers: ~46 KB a
+token, ~300k tokens per GCD. TP8 × PP2 halves the per-GCD KV.
+
+## The model (upstream vLLM main @ 566de59, `vllm/models/mistral/`)
+
+`MistralLarge4ForConditionalGeneration`, 72 layers, hidden 6144, 128 routed experts (4
+active) + 1 shared, moe_intermediate 6144, layer 0 dense, vocab 204 800.
+
+- **Attention:** MLA without q-LoRA (64 heads, `kv_lora_rank` 512, rope 64, v 128). It is
+  sparse (DSA) on every layer, top-k 2048, and runs absorbed (MQA over the 576-wide latent)
+  for prefill as well as decode. It uses **vLLM's core `MLAAttention(use_sparse=True)`**,
+  the same path as DeepSeek-V3.2, not a model-owned attention as V4.1 does.
+- **Indexer:** 32 heads × 128, on 44 "full" layers. The other 28 reuse the top-k of the
+  previous full layer (`index_sharing`). FP8 keys with ue8m0 scales in the ROCm 16×16
+  SHUFFLE layout. LayerNorm (with bias) on its q input and k.
+- **Cross-layer KV:** `kv_source_layers` makes layers 39, 43, …, 71 attend to layer 35's
+  latent cache and skip their own writes (upstream PR #64095).
+- **New compared with V3.2:**
+  - NoPE every 4th layer: rope dims are zero, same cache layout.
+  - SSMax, a scalable softmax: `q *= s·log(pos+1) + b` per head, in attention and in the indexer.
+  - LeRoPE: a learned `exp(alpha)` on the YaRN frequencies.
+  - Interleaved rope.
+  - `final_logit_softcapping` 30.
+- **DSpark draft:** 3 dense MLA layers with a sliding window, non-causal within the block,
+  a recurrent Markov head (PRs #63795, #63796).
+
+## Static findings: upstream main against LAIF's vLLM 0.26.0
+
+`tools/import_gap.py main/ v0.26/ <entry modules>` walks the AMD path's imports. It skips
+`nvidia/` and `specialized_decode/`, the gfx950-only monokernel.
+
+**Missing modules (~2 000 lines of model code plus core pieces):**
+
+| module | lines | note |
+|---|---:|---|
+| `models/mistral/{amd,common}/*`, `mistral_large4/amd/{model,dspark,model_state}` | 2 070 | the model; vendored as is |
+| `models/deepseek_v32/common/kernels.py` | 1 198 | indexer cache tile constants and helpers |
+| `v1/attention/backends/mla/index_group.py` | 387 | indexer-group top-k bookkeeping; pulls in HiSparse (1 500 lines, unused here: stub it) |
+| `v1/worker/gpu/spec_decode/dspark/config.py` + `speculator_config`, `eagle/`, `dflash/` configs | 930 | DSpark only (phase 3) |
+| `models/common/ops/fused_allreduce_rms_norm.py` | 104 | |
+| `transformers_utils/configs/mistral.py` | +217 | the ML4 `params.json` → HF config adapter (graft) |
+
+**Missing symbols in existing 0.26 modules:**
+- `kv_cache_interface.{KVCacheLayerConfig, SparseCacheRole}`
+- `rocm_aiter_mla_sparse.indexer_k_cache_is_shuffled`
+- `deep_gemm.mqa_logits_use_mx_scales`
+- `fused_moe.FusedMoEFactory`
+- `forward_context.in_piecewise_cudagraph`
+- `backend.max_decode_query_len`
+- `common.pack_ue8m0_x4`
+
+**Core `MLAAttention` (2 603 → 3 703 lines upstream):** the 0.26 constructor lacks
+`index_group_builder`, `kv_sharing_target_layer_name`, `non_causal_multi_token_decode` and
+`sliding_window`. Grafting main's whole file would pull in a large dependency chain. Plan:
+subclass 0.26's `MLAAttention` in the plugin, add KV sharing (no cache write, the runner
+aliases the source layer's cache, as PR #64095 does), and drop the rest. Shared indexers
+then only need the shared top-k buffer. The window and non-causal arguments are for
+DSpark (phase 3).
+
+**The real blocker is the kernels, which are aiter-only on ROCm:**
+- 0.26 `ROCMAiterMLASparseBackend` decodes with `rocm_aiter_ops.mla_decode_fwd` and plans
+  with `aiter.get_mla_metadata_v1`.
+- `SparseAttnIndexer` on ROCm raises "Please enable aiter".
+- aiter is not in the container and supports only gfx942/950 (survey branch). This is why
+  V3.2 and GLM-5 were listed as blocked on gfx90a.
+
+V4.1's plugin already has Triton kernels for nearly the same work:
+
+| needed | V4.1 kernel to adapt |
+|---|---|
+| sparse MQA attention over top-k slots, FP8 latent + bf16 rope, 64/TP heads | `sparse_decode.py` (V4.1: 448 FP8 + 64 rope = 512 key; here 512 FP8 + 64 rope = 576 key, value 512, `fp8_ds_mla` 656 B), `sparse_prefill.py` |
+| indexer decode logits, FP8 keys in 16×16 SHUFFLE tiles, fp32 scales | `paged_logits.py` (same layout) |
+| indexer prefill logits | `mqa_logits.py` |
+| block-FP8 dense layers | `bf16_linear.py` |
+| MXFP4 experts | `--moe-backend triton_unfused`, `moe_small.py`, `router_guard.py` |
+
+A gfx90a sparse-MLA backend would also unblock DeepSeek-V3.2 and GLM-5 on LUMI.
+
+**MoE quantization:** 0.26's `QuarkOCP_MX_MoEMethod` reads the experts as
+`w_mxfp4_a_mxfp4`. No gfx90a backend takes MXFP4 activations, so it would fall back to
+`EMULATION`. The plugin removes `input_tensors` from the MXFP4 layer configs in
+`verify_and_update_model_config` (as V4.1 renames its quant method). That makes the
+scheme `w_mxfp4` (W4A16), which goes to `select_mxfp4_moe_backend` and
+`triton_unfused`, V4.1's working path. W4A16 is no less accurate than AMD's W4A4.
+
+**Container (`lumi-multitorch-…-20261028_090706`):** vLLM 0.26.0+lumi.aif.gfx90a.568afb3,
+mistral_common **1.13.0** (≥ 1.13 needed: OK), transformers 5.10.1, torch 2.11.0+rocm7.2,
+triton 3.6.0, amd-quark 0.12.post1, no aiter. Flags `--tokenizer-mode mistral
+--config-format mistral --load-format mistral` bypass the transformers 5.x tokenizer
+regression (`bug/vllm-mistral3-gfx90a`).
+
+**Storage:** `/flash/project_462000131` 534 GB used of 2.2 TB, so the 578 GB checkpoint fits.
+
+## Verdict
+
+Go. The port is about as large as V4.1's, but a different kind of work:
+
+- **Smaller:** the model code is 2 000 vendored lines, not 10 000, and V4.1's kernels
+  carry over.
+- **Larger:** it is the first multi-node plugin, and it needs a new sparse-MLA backend for
+  vLLM's core MLA layer.
+
+## Plan
+
+0. ✅ Static de-risking (this section).
+1. One GCD, tiny model: a `make_tiny_config.py` 8-layer random-weight model covering the
+   dense / MoE, rope / NoPE, full / shared indexer, own / borrowed KV layers and Quark
+   MXFP4 experts. Build the `lumi_ml4` plugin: loader, vendor, grafts, gfx90a sparse-MLA
+   backend and indexer op. Test kernels against torch references, then run end to end
+   eager and with breakable CUDA graphs.
+2. Full model on 2 nodes: `stage_flash.sh`, then a 2-node serve with TP16 + EP using the
+   `exp/aitta-best-configs` multi-node launcher. Needs `FI_MR_CACHE_MONITOR=userfaultfd`,
+   a private `/dev/shm` and a node-local Triton cache. Check GSM8K 200, needles at
+   16k / 64k, and decode against prefill.
+3. Speed, one variant per allocation: TP8 × PP2, DSpark, MoE tiles, sparse kernel launch
+   options at top-k 2048, prefix caching, max-num-seqs.
+4. `prod/mistral-large4-gfx90a`: the `lumi-ml4` wheel, image and 2-node `serve.sh`.
+
+## Files
+
+| file | purpose |
+|---|---|
+| `tools/import_gap.py` | upstream-vs-0.26 import gap of the model package |
+| `stage_flash.sh` | download the Quark checkpoint to `/flash` (sbatch, resumable) |
+| `hold_gpu.sh`, `dev.sh` | hold one GCD and run commands in the container on it |
+| `dev_sync.sh` | ship the branch to the LUMI checkout through a git bundle |
