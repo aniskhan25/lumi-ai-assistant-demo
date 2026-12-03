@@ -16,7 +16,8 @@
 #   EAGER=0 KV=fp8 DIAG=1 LONG=1 sbatch repro/mistral_large4_gfx90a/serve_2node.sh
 #
 # EAGER=1 (default): no CUDA graphs. KV=auto|fp8: latent cache dtype. PROBE=1: smoke, GSM8K
-# (PROBE_GSM8K_N, default 200), needles. DIAG=1: decode vs prefill. LONG=1: needles at
+# (PROBE_GSM8K_N, default 200; PROBE_GSM8K_TOKENS, default 4096: the model reasons by
+# default), needles. DIAG=1: decode vs prefill. LONG=1: needles at
 # 16k / 31k. HOLD=1: keep serving after the checks until the walltime. Extra vllm serve
 # arguments: EXTRA="...". UTIL (default 0.85): prompt_logprobs over the 204 800-token
 # vocabulary needs ~6 GiB the profile run does not see; 0.90 runs out of memory on them.
@@ -112,7 +113,8 @@ if [ "${DIAG:-0}" = 1 ]; then
 fi
 if [ "${PROBE:-1}" = 1 ]; then
   "${RUN[@]}" python "${HERE}/eval/probe.py" --base-url "${URL}" --model ml4 \
-    --gsm8k-parquet "${GSM8K}" --gsm8k-n "${PROBE_GSM8K_N:-200}" --out "${LOG}/probe.json" || STATUS=1
+    --gsm8k-parquet "${GSM8K}" --gsm8k-n "${PROBE_GSM8K_N:-200}" \
+    --gsm8k-max-tokens "${PROBE_GSM8K_TOKENS:-4096}" --concurrency "${PROBE_CONC:-64}" --out "${LOG}/probe.json" || STATUS=1
 fi
 if [ "${LONG:-0}" = 1 ]; then
   "${RUN[@]}" python "${HERE}/eval/long_context_check.py" "${URL}" ml4 "${GSM8K}" ${LONG_LENGTHS:-16000 31000} \
