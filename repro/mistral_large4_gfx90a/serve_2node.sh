@@ -1,0 +1,122 @@
+#!/bin/bash
+#SBATCH --job-name=ml4-serve
+#SBATCH --account=project_462000131
+#SBATCH --partition=standard-g
+#SBATCH --nodes=2
+#SBATCH --ntasks-per-node=1
+#SBATCH --gpus-per-node=8
+#SBATCH --cpus-per-task=56
+#SBATCH --mem=480G
+#SBATCH --time=03:00:00
+#SBATCH --output=ml4-serve-%j.out
+# Mistral Large 4 (Quark MXFP4) on 2 LUMI-G nodes, TP16 + EP, with the lumi_ml4 plugin from
+# this directory, then the correctness checks. From the repository root:
+#
+#   sbatch repro/mistral_large4_gfx90a/serve_2node.sh
+#   EAGER=0 KV=fp8 DIAG=1 LONG=1 sbatch repro/mistral_large4_gfx90a/serve_2node.sh
+#
+# EAGER=1 (default): no CUDA graphs. KV=auto|fp8: latent cache dtype. PROBE=1: smoke, GSM8K
+# (PROBE_GSM8K_N, default 200), needles. DIAG=1: decode vs prefill. LONG=1: needles at
+# 16k / 31k. HOLD=1: keep serving after the checks until the walltime. Extra vllm serve
+# arguments: EXTRA="...".
+set -euo pipefail
+
+REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
+HERE="${REPO}/repro/mistral_large4_gfx90a"
+MODEL="${MODEL:-/flash/${SLURM_JOB_ACCOUNT}/${USER}/Mistral-Large-4-1T-A52B-Quark-MXFP4}"
+CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif}"
+NNODES="${SLURM_JOB_NUM_NODES}"
+PORT="${PORT:-8000}"
+LOG="${REPO}/benchmarks/results/ml4/job_${SLURM_JOB_ID}"
+mkdir -p "${LOG}"
+[ -f "${MODEL}/params.json" ] || { echo "MODEL=${MODEL}: no params.json"; exit 1; }
+
+ARGS=(--served-model-name ml4 --host 0.0.0.0 --port "${PORT}"
+      --tokenizer-mode mistral --config-format mistral --load-format mistral
+      --tensor-parallel-size $((8 * NNODES)) --enable-expert-parallel
+      --moe-backend triton_unfused --kv-cache-dtype "${KV:-auto}"
+      --max-model-len "${MAX_LEN:-32768}" --max-num-seqs "${SEQS:-64}"
+      --max-num-batched-tokens "${BATCHED:-4096}"
+      --gpu-memory-utilization "${UTIL:-0.90}" --enable-prompt-tokens-details)
+if [ "${EAGER:-1}" = 1 ]; then
+  ARGS+=(--enforce-eager)
+else
+  ARGS+=(--compilation-config '{"cudagraph_mode":"PIECEWISE"}')
+fi
+# shellcheck disable=SC2206
+ARGS+=(${EXTRA:-})
+
+module load Local-LAIF lumi-aif-singularity-bindings
+HEAD_NODE="$(scontrol show hostnames "${SLURM_JOB_NODELIST}" | head -n 1)"
+MASTER_PORT="1${SLURM_JOB_ID: -4}"
+# A private /dev/shm per node (another job's epilog can wipe the node-wide one) and a
+# node-local Triton cache (a cache on Lustre shared across nodes hangs compilation).
+srun --ntasks="${NNODES}" --ntasks-per-node=1 mkdir -p "/tmp/shm-${SLURM_JOB_ID}"
+
+cat > "${LOG}/rank.sh" <<EOF
+#!/bin/bash
+set -euo pipefail
+export HIP_VISIBLE_DEVICES="\${ROCR_VISIBLE_DEVICES}"
+export PYTHONPATH="${HERE}:/opt/venv/lib/python3.12/site-packages"
+export TRITON_CACHE_DIR="/tmp/triton-${SLURM_JOB_ID}"
+export VLLM_CACHE_ROOT="/tmp/vllm-cache-${SLURM_JOB_ID}"
+export MIOPEN_CUSTOM_CACHE_DIR="/tmp/miopen-cache-${USER}" MIOPEN_USER_DB_PATH="/tmp/miopen-config-${USER}"
+export FI_MR_CACHE_MONITOR=userfaultfd   # multi-node RCCL hang (laifs-container-recipes#44)
+export VLLM_USE_BREAKABLE_CUDAGRAPH=1
+export VLLM_ENGINE_READY_TIMEOUT_S=6000
+RANK=\${SLURM_PROCID}
+EXTRA_RANK=()
+[ "\${RANK}" = 0 ] || EXTRA_RANK=(--headless)
+exec vllm serve "${MODEL}" ${ARGS[*]@Q} \\
+  --nnodes ${NNODES} --node-rank "\${RANK}" --master-addr ${HEAD_NODE} --master-port ${MASTER_PORT} \\
+  "\${EXTRA_RANK[@]}" > "${LOG}/server_rank\${RANK}.log" 2>&1
+EOF
+chmod +x "${LOG}/rank.sh"
+echo "serve: ${ARGS[*]}" | tee "${LOG}/args.txt"
+
+srun --ntasks="${NNODES}" --ntasks-per-node=1 --kill-on-bad-exit=0 \
+  singularity exec -B "/tmp/shm-${SLURM_JOB_ID}:/dev/shm" -B "/flash/${SLURM_JOB_ACCOUNT}" \
+  "${CONTAINER}" "${LOG}/rank.sh" &
+SERVER=$!
+cleanup() {
+  kill "${SERVER}" 2>/dev/null || true
+  srun --overlap --ntasks="${NNODES}" --ntasks-per-node=1 bash -c '
+    for p in $(pgrep -u "$USER" -f "vllm serve|VLLM::"); do
+      tr "\0" "\n" < /proc/$p/environ 2>/dev/null | grep -qx "SLURM_JOB_ID=$SLURM_JOB_ID" && kill $p
+    done; exit 0' 2>/dev/null || true
+}
+trap cleanup EXIT
+
+SECONDS=0
+until curl -fsS --max-time 5 "http://${HEAD_NODE}:${PORT}/v1/models" >/dev/null 2>&1; do
+  if ! kill -0 "${SERVER}" 2>/dev/null || grep -qE "died unexpectedly|EngineDeadError|Engine core initialization failed|Traceback" "${LOG}"/server_rank*.log 2>/dev/null; then
+    echo "SERVER FAILED after ${SECONDS}s"; for f in "${LOG}"/server_rank*.log; do echo "--- ${f}"; grep -B2 -A25 -m3 "Traceback\|Error" "${f}" | tail -60; done
+    exit 1
+  fi
+  [ "${SECONDS}" -lt 5400 ] || { echo "SERVER TIMEOUT"; exit 1; }
+  sleep 10
+done
+echo "READY after ${SECONDS}s"
+grep -hE "KV cache|Maximum concurrency|Model loading took|weights" "${LOG}/server_rank0.log" | tail -6
+
+URL="http://${HEAD_NODE}:${PORT}"
+GSM8K="$(ls /scratch/${SLURM_JOB_ACCOUNT}/${USER}/hf-cache/hub/datasets--openai--gsm8k/snapshots/*/main/test-00000-of-00001.parquet | head -n1)"
+RUN=(singularity exec "${CONTAINER}")
+STATUS=0
+export PROBE_TEMPLATE_KWARGS=0
+"${RUN[@]}" python "${HERE}/eval/smoke.py" "${URL}" ml4 | tee "${LOG}/smoke.txt" || STATUS=1
+if [ "${DIAG:-0}" = 1 ]; then
+  "${RUN[@]}" python "${HERE}/eval/decode_vs_prefill.py" --base-url "${URL}" --model ml4 \
+    --gsm8k-parquet "${GSM8K}" --out "${LOG}/diag.json" || STATUS=1
+fi
+if [ "${PROBE:-1}" = 1 ]; then
+  "${RUN[@]}" python "${HERE}/eval/probe.py" --base-url "${URL}" --model ml4 \
+    --gsm8k-parquet "${GSM8K}" --gsm8k-n "${PROBE_GSM8K_N:-200}" --out "${LOG}/probe.json" || STATUS=1
+fi
+if [ "${LONG:-0}" = 1 ]; then
+  "${RUN[@]}" python "${HERE}/eval/long_context_check.py" "${URL}" ml4 "${GSM8K}" ${LONG_LENGTHS:-16000 31000} \
+    | tee "${LOG}/long.txt" || STATUS=1
+fi
+echo "CHECKS STATUS=${STATUS} (results in ${LOG})"
+if [ "${HOLD:-0}" = 1 ]; then wait "${SERVER}"; fi
+exit "${STATUS}"
