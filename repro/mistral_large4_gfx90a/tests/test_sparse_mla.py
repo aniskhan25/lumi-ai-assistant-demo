@@ -57,7 +57,8 @@ def main() -> int:
     bad = 0
     for fp8 in (False, True):
         for tokens, heads, max_len in [(1, 4, 1), (1, 4, 2048), (7, 8, 300), (64, 4, 2048),
-                                       (64, 16, 2048), (300, 4, 2048), (33, 1, 77)]:
+                                       (64, 16, 2048), (300, 4, 2048), (33, 1, 77),
+                                       (5, 64, 2048), (40, 20, 500)]:
             err, args = case(tokens, heads, max_len, fp8)
             ok = err < 2e-2
             bad += not ok

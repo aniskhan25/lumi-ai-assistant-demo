@@ -7,8 +7,8 @@ token, the indexer's top-k positions become a list of global cache slots
 metadata builder also plans aiter's persistent split. aiter is not in LAIF's container
 and supports gfx942/950 only, so this module keeps the backend's slot lists and replaces
 the two aiter calls: the builder drops the persistent plan, and the impl calls
-sparse_mla_fwd below. Heads are not padded to 16 (aiter's minimum): 4 heads per GCD at
-TP16 are masked in one 16-row tile.
+sparse_mla_fwd below. Heads go in 16-row tiles, one per program: 4 heads per GCD at
+TP16 are masked in one tile (aiter pads them to 16); 64 heads at TP1 take four.
 
 sparse_mla_fwd: per (token, split) program, BLOCK_N slots per step, K rows gathered once
 as [BLOCK_N, 512] latent + [BLOCK_N, 64] RoPE (bf16 cache, or FP8 with a per-tensor scale
@@ -58,12 +58,12 @@ def _load_kv(cache_ptr, idx_ptr, pos, end, k_scale, rows, BLOCK_N: tl.constexpr,
 
 @triton.jit
 def _partial_kernel(q_ptr, cache_ptr, indptr_ptr, idx_ptr, pm_ptr, pl_ptr, pacc_ptr,
-                    q_s0, q_s1, k_scale_ptr, rows, scale, num_heads,
+                    q_s0, q_s1, k_scale_ptr, rows, scale, num_heads, h_pad,
                     NUM_SPLITS: tl.constexpr, BLOCK_H: tl.constexpr, BLOCK_N: tl.constexpr,
                     KV_FP8: tl.constexpr, IS_FNUZ: tl.constexpr):
     t = tl.program_id(0)
     sp = tl.program_id(1)
-    h = tl.arange(0, BLOCK_H)
+    h = tl.program_id(2) * BLOCK_H + tl.arange(0, BLOCK_H)
     hmask = h < num_heads
     dl = tl.arange(0, 512)
     dr = tl.arange(0, 64)
@@ -96,27 +96,27 @@ def _partial_kernel(q_ptr, cache_ptr, indptr_ptr, idx_ptr, pm_ptr, pl_ptr, pacc_
         acc = acc * alpha[:, None] + tl.dot(p.to(tl.bfloat16), kl)
         m_i = m_new
 
-    base = (t * NUM_SPLITS + sp) * BLOCK_H + h
+    base = (t * NUM_SPLITS + sp) * h_pad + h
     tl.store(pm_ptr + base, m_i)
     tl.store(pl_ptr + base, l_i)
     tl.store(pacc_ptr + base[:, None] * 512 + dl[None, :], acc)
 
 
 @triton.jit
-def _reduce_kernel(pm_ptr, pl_ptr, pacc_ptr, out_ptr, o_s0, o_s1, num_heads,
+def _reduce_kernel(pm_ptr, pl_ptr, pacc_ptr, out_ptr, o_s0, o_s1, num_heads, h_pad,
                    NUM_SPLITS: tl.constexpr, BLOCK_H: tl.constexpr):
     t = tl.program_id(0)
-    h = tl.arange(0, BLOCK_H)
+    h = tl.program_id(1) * BLOCK_H + tl.arange(0, BLOCK_H)
     hmask = h < num_heads
     dl = tl.arange(0, 512)
     neg = -3.4028234663852886e38
     m = tl.full((BLOCK_H,), neg, tl.float32)
     for sp in range(NUM_SPLITS):
-        m = tl.maximum(m, tl.load(pm_ptr + (t * NUM_SPLITS + sp) * BLOCK_H + h))
+        m = tl.maximum(m, tl.load(pm_ptr + (t * NUM_SPLITS + sp) * h_pad + h))
     l_tot = tl.zeros((BLOCK_H,), tl.float32)
     acc = tl.zeros((BLOCK_H, 512), tl.float32)
     for sp in range(NUM_SPLITS):
-        base = (t * NUM_SPLITS + sp) * BLOCK_H + h
+        base = (t * NUM_SPLITS + sp) * h_pad + h
         w = tl.exp(tl.load(pm_ptr + base) - m)
         l_tot += tl.load(pl_ptr + base) * w
         acc += tl.load(pacc_ptr + base[:, None] * 512 + dl[None, :]) * w[:, None]
@@ -142,7 +142,6 @@ def sparse_mla_fwd(q: torch.Tensor, kv_cache: torch.Tensor, indptr: torch.Tensor
     indptr [T + 1] int32; indices int32 global slots. Returns [T, H, 512] bf16."""
     num_tokens, num_heads, dim = q.shape
     assert dim == HEAD and q.dtype == torch.bfloat16 and q.stride(-1) == 1
-    assert num_heads <= 16, num_heads
     cache = kv_cache.reshape(-1, HEAD)
     assert cache.is_contiguous()
     kv_fp8 = cache.element_size() == 1
@@ -158,18 +157,20 @@ def sparse_mla_fwd(q: torch.Tensor, kv_cache: torch.Tensor, indptr: torch.Tensor
     if num_tokens == 0:
         return out
     block_h = 16
-    splits = num_splits or _num_splits(num_tokens, max_len, block_n)
-    pm = torch.empty(num_tokens * splits * block_h, dtype=torch.float32, device=q.device)
+    head_blocks = triton.cdiv(num_heads, block_h)
+    h_pad = head_blocks * block_h
+    splits = num_splits or _num_splits(num_tokens * head_blocks, max_len, block_n)
+    pm = torch.empty(num_tokens * splits * h_pad, dtype=torch.float32, device=q.device)
     pl = torch.empty_like(pm)
-    pacc = torch.empty(num_tokens * splits * block_h, LATENT, dtype=torch.float32,
+    pacc = torch.empty(num_tokens * splits * h_pad, LATENT, dtype=torch.float32,
                        device=q.device)
     ks = k_scale if kv_fp8 else pm  # unused pointer when not FP8
-    _partial_kernel[(num_tokens, splits)](
+    _partial_kernel[(num_tokens, splits, head_blocks)](
         q, cache, indptr, indices, pm, pl, pacc, q.stride(0), q.stride(1), ks,
-        cache.shape[0], scale, num_heads, NUM_SPLITS=splits, BLOCK_H=block_h,
+        cache.shape[0], scale, num_heads, h_pad, NUM_SPLITS=splits, BLOCK_H=block_h,
         BLOCK_N=block_n, KV_FP8=kv_fp8, IS_FNUZ=is_fnuz, num_warps=4, num_stages=1)
-    _reduce_kernel[(num_tokens,)](
-        pm, pl, pacc, out, out.stride(0), out.stride(1), num_heads, NUM_SPLITS=splits,
+    _reduce_kernel[(num_tokens, head_blocks)](
+        pm, pl, pacc, out, out.stride(0), out.stride(1), num_heads, h_pad, NUM_SPLITS=splits,
         BLOCK_H=block_h, num_warps=4)
     return out
 
