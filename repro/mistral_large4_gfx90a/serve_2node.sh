@@ -18,7 +18,8 @@
 # EAGER=1 (default): no CUDA graphs. KV=auto|fp8: latent cache dtype. PROBE=1: smoke, GSM8K
 # (PROBE_GSM8K_N, default 200), needles. DIAG=1: decode vs prefill. LONG=1: needles at
 # 16k / 31k. HOLD=1: keep serving after the checks until the walltime. Extra vllm serve
-# arguments: EXTRA="...".
+# arguments: EXTRA="...". UTIL (default 0.85): prompt_logprobs over the 204 800-token
+# vocabulary needs ~6 GiB the profile run does not see; 0.90 runs out of memory on them.
 set -euo pipefail
 
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
@@ -37,7 +38,7 @@ ARGS=(--served-model-name ml4 --host 0.0.0.0 --port "${PORT}"
       --moe-backend triton_unfused --kv-cache-dtype "${KV:-auto}"
       --max-model-len "${MAX_LEN:-32768}" --max-num-seqs "${SEQS:-64}"
       --max-num-batched-tokens "${BATCHED:-4096}"
-      --gpu-memory-utilization "${UTIL:-0.90}" --enable-prompt-tokens-details)
+      --gpu-memory-utilization "${UTIL:-0.85}" --enable-prompt-tokens-details)
 if [ "${EAGER:-1}" = 1 ]; then
   ARGS+=(--enforce-eager)
 else
