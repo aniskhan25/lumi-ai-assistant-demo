@@ -158,6 +158,58 @@ def _kv_layer_config(module) -> None:
             "__doc__": "lumi_ml4 placeholder: not used on vLLM 0.26."})
 
 
+PROMPT_LOGPROBS_ROWS = 512  # LUMI_ML4_PROMPT_LOGPROBS_ROWS overrides (tests)
+_PROMPT_LOGPROBS_SLICES = """\
+for _lo in range(0, num_logits, _LUMI_PROMPT_LOGPROBS_ROWS):
+    _hi = min(num_logits, _lo + _LUMI_PROMPT_LOGPROBS_ROWS)
+    logits = self.model.compute_logits(hidden_states[offset + _lo : offset + _hi])
+    tgt_token_ids = prompt_token_ids[start_tok + _lo : start_tok + _hi]
+    if self.model_config.logprobs_mode in ("raw_logits", "processed_logits"):
+        scores = logits.to(torch.float32)
+    else:
+        scores = self.sampler.compute_logprobs(logits)
+    del logits
+    token_ids, logprobs, ranks, _ = self.sampler.gather_logprobs(
+        scores, num_prompt_logprobs, tgt_token_ids
+    )
+    del scores
+    chunk_slice = slice(start_idx + _lo, start_idx + _hi)
+    logprobs_tensors.logprob_token_ids[chunk_slice].copy_(token_ids, non_blocking=True)
+    logprobs_tensors.logprobs[chunk_slice].copy_(logprobs, non_blocking=True)
+    logprobs_tensors.selected_token_ranks[chunk_slice].copy_(ranks, non_blocking=True)
+"""
+
+
+def _prompt_logprobs_slices(module) -> None:
+    """Prompt logprobs in slices of PROMPT_LOGPROBS_ROWS prompt positions. 0.26 takes a
+    whole prefill chunk at once: logits and their fp32 log-softmax over Mistral Large 4's
+    204 800-token vocabulary are 3.1 GiB each at 4 096 tokens, which the profile run does
+    not see, and the engine died of it (jobs 24232327 to 24232916)."""
+    import inspect
+    import textwrap
+
+    cls = module.GPUModelRunner
+    if getattr(cls, "_lumi_ml4_prompt_logprobs", False):
+        return
+    src = textwrap.dedent(inspect.getsource(cls.__dict__["_get_prompt_logprobs_dict"]))
+    start = src.index("prompt_hidden_states = hidden_states[")
+    start = src.rindex("\n", 0, start) + 1
+    end_marker = "logprobs_tensors.selected_token_ranks[chunk_slice].copy_("
+    if src.count(end_marker) != 1 or src.count("prompt_hidden_states = hidden_states[") != 1:
+        raise RuntimeError("lumi_ml4: cannot patch _get_prompt_logprobs_dict")
+    end = src.index(")", src.index(end_marker) + len(end_marker)) + 1
+    indent = src[start:len(src) - len(src[start:].lstrip(" "))]
+    src = src[:start] + textwrap.indent(_PROMPT_LOGPROBS_SLICES, indent) + src[end:]
+    import os
+
+    module.__dict__["_LUMI_PROMPT_LOGPROBS_ROWS"] = int(
+        os.environ.get("LUMI_ML4_PROMPT_LOGPROBS_ROWS", PROMPT_LOGPROBS_ROWS))
+    scope = {}
+    exec(compile(src, inspect.getsourcefile(module), "exec"), module.__dict__, scope)
+    cls._get_prompt_logprobs_dict = scope["_get_prompt_logprobs_dict"]
+    cls._lumi_ml4_prompt_logprobs = True
+
+
 HOOKS = {name: [graft.apply] for name in graft.GRAFTS}
 HOOKS["vllm.v1.kv_cache_interface"].append(_kv_layer_config)
 HOOKS.setdefault("vllm.model_executor.layers.fused_moe", []).append(_fused_moe_factory)
@@ -165,6 +217,7 @@ HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
     [_indexer_reserve, _indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
 HOOKS.setdefault("vllm.model_executor.layers.quantization.quark.quark", []).append(_quark_fp8_block)
+HOOKS.setdefault("vllm.v1.worker.gpu_model_runner", []).append(_prompt_logprobs_slices)
 
 
 # ------------------------------------------------------------- vendored modules
