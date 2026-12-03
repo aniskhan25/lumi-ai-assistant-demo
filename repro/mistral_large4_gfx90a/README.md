@@ -131,6 +131,33 @@ regression (`bug/vllm-mistral3-gfx90a`).
 
 **Storage:** `/flash/project_462000131` 534 GB used of 2.2 TB, so the 578 GB checkpoint fits.
 
+## Phase 1 design: keep 0.26's V3.2 path, replace only the aiter calls
+
+A closer reading of 0.26 shows that main's sparse indexer stack (DCP, PCP, CuTe-DSL,
+~10k lines) is not needed. 0.26's own DeepSeek-V3.2 path takes Mistral's layers almost
+unchanged. The `lumi_ml4` plugin (`lumi_ml4/`) has:
+
+| piece | how |
+|---|---|
+| model code | vendored from main@566de59 (`vendor/UPSTREAM`, `tools/vendor.py`); `transformers_utils/configs/mistral.py` shadowed for the ML4 `params.json` adapter, with the vision encoder dropped (language model only) |
+| `FusedMoEFactory` | an alias of 0.26's `FusedMoE`, which takes the same arguments (`hooks.py`) |
+| `MLAAttention` | `compat.MistralMLA`: 0.26's layer plus `kv_sharing_target_layer_name`. Both 0.26 runners already alias a sharing layer's cache. Its write is made a no-op, since its latent inputs are zeros |
+| indexer | 0.26's `SparseAttnIndexer` and ROCm op, registered without aiter. Its steps are Triton insert and gather plus compiled top-k, and the logits run on V4.1's Triton kernels (`mqa_logits.py`, `paged_logits.py`). 0.26 writes the same 16×16 SHUFFLE layout |
+| sparse MLA | 0.26's `ROCM_AITER_MLA_SPARSE` keeps its slot lists. `sparse_mla.py` provides a builder without aiter's persistent plan and a split-K Triton sparse-MQA kernel in place of `mla_decode_fwd`: bf16 or FP8 (per-tensor) latent cache, heads unpadded |
+| quantization | the Quark MXFP4 experts are made W4A16 (`input_tensors` dropped), which goes to `triton_unfused` |
+| HiSparse, monokernel | stubbed: never enabled |
+
+Upstream asserts `pipeline_parallel_size == 1`, so TP16 + EP is the layout. TP8 × PP2
+would need PP support added to the model.
+
+Bring-up tools:
+- `check_import.py`: plugin, model class, backend and `params.json` adaptation.
+- `tests/test_sparse_mla.py`: kernel against torch.
+- `make_tiny_config.py` + `run_tiny.py`: an 8-layer model with every layer kind, run end
+  to end.
+- `serve_2node.sh`: the full model on 2 nodes, with smoke, GSM8K, needles and
+  decode-vs-prefill checks from `eval/`.
+
 ## Verdict
 
 Go. The port is about as large as V4.1's, but a different kind of work:
@@ -164,3 +191,7 @@ Go. The port is about as large as V4.1's, but a different kind of work:
 | `stage_flash.sh` | download the Quark checkpoint to `/flash` (sbatch, resumable) |
 | `hold_gpu.sh`, `dev.sh` | hold one GCD and run commands in the container on it |
 | `dev_sync.sh` | ship the branch to the LUMI checkout through a git bundle |
+| `tools/vendor.py`, `lumi_ml4/vendor/UPSTREAM` | vendor upstream files from a manifest |
+| `lumi_ml4/` | the plugin (`sitecustomize.py` + `lumi_ml4-0.1.dist-info` load it from `PYTHONPATH`) |
+| `check_import.py`, `tests/`, `make_tiny_config.py`, `run_tiny.py` | phase 1 bring-up |
+| `serve_2node.sh`, `eval/` | phase 2: serve on 2 nodes and check |
