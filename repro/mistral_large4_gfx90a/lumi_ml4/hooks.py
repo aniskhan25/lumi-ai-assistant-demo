@@ -156,6 +156,11 @@ HOOKS.setdefault("vllm.model_executor.layers.quantization.quark.quark", []).appe
 # ------------------------------------------------------------- vendored modules
 
 
+_MM_DEFAULTS = {"text_config", "vision_config", "image_token_index", "vision_feature_layer",
+                "spatial_merge_size", "projector_hidden_act", "multimodal_projector_bias",
+                "model_type"}
+
+
 def _language_model_only(module) -> None:
     """Serve the language model only: drop the vision encoder before the Mistral config
     is adapted, so the architecture is MistralLarge4ForCausalLM rather than a multimodal
@@ -169,6 +174,9 @@ def _language_model_only(module) -> None:
             mm.pop("vision_encoder_args", None)
             if "multimodal" in config_dict:
                 config_dict["multimodal"] = mm
+            # The checkpoint's HF config.json comes in as defaults; its multimodal keys
+            # (text_config, vision_config, ...) would make the result a multimodal config.
+            defaults = {k: v for k, v in (defaults or {}).items() if k not in _MM_DEFAULTS}
         return stock(config_dict, defaults, *args, **kwargs)
 
     module.adapt_config_dict = adapt_config_dict
