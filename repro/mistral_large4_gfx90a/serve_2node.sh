@@ -32,7 +32,7 @@ mkdir -p "${LOG}"
 [ -f "${MODEL}/params.json" ] || { echo "MODEL=${MODEL}: no params.json"; exit 1; }
 
 ARGS=(--served-model-name ml4 --host 0.0.0.0 --port "${PORT}"
-      --tokenizer-mode mistral --config-format mistral --load-format mistral
+      --tokenizer-mode mistral --config-format mistral --load-format mistral --dtype bfloat16
       --tensor-parallel-size $((8 * NNODES)) --enable-expert-parallel
       --moe-backend triton_unfused --kv-cache-dtype "${KV:-auto}"
       --max-model-len "${MAX_LEN:-32768}" --max-num-seqs "${SEQS:-64}"
