@@ -8,6 +8,8 @@
   (upstream feeds it never-written buffers), and writing them would overwrite the
   source layer's rows at the same slots.
 - indexer_cache_spec: the indexer K cache's spec, as DeepSeek-V3.2's on 0.26.
+- LayerNorm: upstream's (a parameter dtype; compute in the wider of input and parameter
+  dtypes). 0.26's always keeps fp32 parameters and computes in fp32.
 
 Upstream-only MLAAttention arguments: index_group_builder (indexer-group bookkeeping for
 HiSparse/DCP; every layer here reads the shared top-k buffer directly) is dropped;
@@ -15,7 +17,12 @@ non_causal_multi_token_decode and sliding_window are for DSpark draft layers (ph
 and refused if set.
 """
 
+import torch
+import torch.nn.functional as F
+from torch import nn
+
 from vllm.model_executor.layers.attention import MLAAttention
+from vllm.model_executor.utils import set_weight_attrs
 
 
 class MistralMLA(MLAAttention):
@@ -54,6 +61,28 @@ def indexer_cache_spec(self, vllm_config):
         head_size=self.head_dim,
         dtype=self.dtype,
     )
+
+
+class LayerNorm(nn.Module):
+    def __init__(self, hidden_size: int, eps: float = 1e-5, elementwise_affine: bool = True,
+                 bias: bool = True, dtype: torch.dtype | None = None):
+        super().__init__()
+        self.normalized_shape = (hidden_size,)
+        self.eps = eps
+        dtype = dtype or torch.get_default_dtype()
+        self.weight = self.bias = None
+        if elementwise_affine:
+            self.weight = nn.Parameter(torch.ones(hidden_size, dtype=dtype))
+            set_weight_attrs(self.weight, {"dummy_weight_value": 1.0})
+            if bias:
+                self.bias = nn.Parameter(torch.zeros(hidden_size, dtype=dtype))
+                set_weight_attrs(self.bias, {"dummy_weight_value": 0.0})
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        dtype = x.dtype if self.weight is None else torch.promote_types(x.dtype,
+                                                                        self.weight.dtype)
+        return F.layer_norm(x.to(dtype), self.normalized_shape, self.weight, self.bias,
+                            self.eps).type_as(x)
 
 
 def install() -> None:

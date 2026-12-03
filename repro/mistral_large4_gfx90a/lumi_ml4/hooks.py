@@ -184,10 +184,12 @@ def _mistral_mla(module) -> None:
 
 def _indexer_cache_spec(module) -> None:
     """Upstream's indexer K cache describes itself with get_kv_cache_config (a newer KV
-    manager API); 0.26 asks layers for get_kv_cache_spec, as DeepSeek-V3.2's cache does."""
-    from .compat import indexer_cache_spec
+    manager API); 0.26 asks layers for get_kv_cache_spec, as DeepSeek-V3.2's cache does.
+    The indexer's norms use upstream's LayerNorm (parameter dtype argument)."""
+    from .compat import LayerNorm, indexer_cache_spec
 
     module.MistralIndexerCache.get_kv_cache_spec = indexer_cache_spec
+    module.LayerNorm = LayerNorm
 
 
 def _fusions(module) -> None:
