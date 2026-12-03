@@ -158,6 +158,17 @@ def _kv_layer_config(module) -> None:
             "__doc__": "lumi_ml4 placeholder: not used on vLLM 0.26."})
 
 
+def _mla_kv_sharing(module) -> None:
+    """0.26's runner aliases a sharing layer to its source's KV cache only for Attention
+    layers (isinstance check in get_kv_cache_spec); MLAAttention is not one. Without this
+    Mistral Large 4's nine sharing layers (39, 43, ..., 71) each got a private cache that
+    nothing writes (MistralMLA skips their writes) and attended to zeros: coherent text,
+    GSM8K 25 % (job 24233281; 72 latent caches per token instead of 63)."""
+    _source_patch(module, "GPUModelRunner.get_kv_cache_spec",
+                  "if isinstance(attn_module, Attention) and (",
+                  "if isinstance(attn_module, (Attention, MLAAttention)) and (")
+
+
 PROMPT_LOGPROBS_ROWS = 512  # LUMI_ML4_PROMPT_LOGPROBS_ROWS overrides (tests)
 _PROMPT_LOGPROBS_SLICES = """\
 for _lo in range(0, num_logits, _LUMI_PROMPT_LOGPROBS_ROWS):
@@ -217,7 +228,8 @@ HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
     [_indexer_reserve, _indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
 HOOKS.setdefault("vllm.model_executor.layers.quantization.quark.quark", []).append(_quark_fp8_block)
-HOOKS.setdefault("vllm.v1.worker.gpu_model_runner", []).append(_prompt_logprobs_slices)
+HOOKS.setdefault("vllm.v1.worker.gpu_model_runner", []).extend(
+    [_prompt_logprobs_slices, _mla_kv_sharing])
 
 
 # ------------------------------------------------------------- vendored modules
