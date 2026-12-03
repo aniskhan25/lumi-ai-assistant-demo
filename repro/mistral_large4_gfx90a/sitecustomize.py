@@ -16,3 +16,10 @@ loader.install()
 _SYSTEM = "/usr/lib/python3.12/sitecustomize.py"
 if os.path.exists(_SYSTEM):
     runpy.run_path(_SYSTEM)
+
+if os.environ.get("LUMI_ML4_STACKS") == "1":
+    # Debug hangs: `kill -USR1 <pid>` prints every thread's Python stack to stderr.
+    import faulthandler
+    import signal
+
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
