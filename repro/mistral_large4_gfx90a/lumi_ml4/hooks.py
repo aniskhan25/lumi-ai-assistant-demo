@@ -1,0 +1,189 @@
+"""Functions the loader runs on modules right after they execute.
+
+HOOKS: on vLLM 0.26's own modules (grafts of upstream helpers from graft.py, and
+hand-written additions where upstream's definition depends on engine features 0.26
+lacks). VENDORED_HOOKS: on vendored upstream modules. Does not import vllm at the top.
+"""
+
+from . import graft
+
+
+def _source_patch(module, name, old, new, extra_globals=None) -> None:
+    """Re-define module.name (or module.Class.method) from its own source with one
+    exact text replacement (from lumi_dsv41)."""
+    import inspect
+    import textwrap
+
+    owner_name, _, attr = name.rpartition(".")
+    owner = getattr(module, owner_name) if owner_name else module
+    target = owner.__dict__[attr] if owner_name else getattr(module, attr)
+    source = textwrap.dedent(inspect.getsource(target))
+    if source.count(old) != 1:
+        raise RuntimeError(f"lumi_ml4: cannot patch {module.__name__}.{name}: "
+                           f"{old!r} found {source.count(old)} times")
+    module.__dict__.update(extra_globals or {})
+    scope = {}
+    exec(compile(source.replace(old, new), inspect.getsourcefile(module), "exec"),
+         module.__dict__, scope)
+    setattr(owner, attr, scope[attr])
+
+
+# ---------------------------------------------------------------- 0.26 modules
+
+
+def _fused_moe_factory(module) -> None:
+    """Upstream builds MoE layers through FusedMoEFactory(**kw); its arguments for Mistral
+    Large 4 (gate, shared_experts, router_logits_dtype, ...) are all 0.26 FusedMoE's."""
+    if "FusedMoEFactory" in module.__dict__:
+        return
+
+    def FusedMoEFactory(**kwargs):  # noqa: N802 - upstream's name
+        return module.FusedMoE(**kwargs)
+
+    module.FusedMoEFactory = FusedMoEFactory
+
+
+def _indexer_op(module) -> None:
+    """Register 0.26's ROCm sparse indexer op without aiter. Every step in it has a
+    non-aiter path: Triton cache insert and gather, the compiled top-k, and the MQA logits,
+    whose torch fallbacks _indexer_logits replaces with Triton (V4.1's INDEXER_GATE
+    finding, lumi_dsv41/hooks.py)."""
+    import torch
+
+    from vllm.platforms import current_platform
+    from vllm.utils.torch_utils import direct_register_custom_op
+
+    if not current_platform.is_rocm():
+        return
+    try:
+        torch.ops.vllm.rocm_aiter_sparse_attn_indexer
+        return
+    except (AttributeError, RuntimeError):
+        pass
+    direct_register_custom_op(
+        op_name="rocm_aiter_sparse_attn_indexer",
+        op_func=module.rocm_aiter_sparse_attn_indexer,
+        mutates_args=["topk_indices_buffer"],
+        fake_impl=module.rocm_aiter_sparse_attn_indexer_fake,
+        dispatch_key=current_platform.dispatch_key,
+    )
+
+
+def _indexer_logits(module) -> None:
+    """The indexer's logits off gfx942/950 without aiter, in Triton (V4.1's kernels):
+    prefill in one kernel instead of torch einsum + passes (~10x), decode in one batched,
+    graph-capturable launch instead of a per-sequence loop with host syncs. 0.26's writer
+    stores K values in 16x16 SHUFFLE tiles iff block_size > 1, as V4.1's does."""
+    from .mqa_logits import fp8_mqa_logits_triton
+    from .paged_logits import fp8_paged_mqa_logits_triton
+
+    module.fp8_mqa_logits_torch = fp8_mqa_logits_triton
+    stock = module.rocm_fp8_paged_mqa_logits
+
+    def rocm_fp8_paged_mqa_logits(q_fp8, kv_cache_fp8, weights, context_lens, block_tables,
+                                  schedule_metadata, max_model_len, *args, **kw):
+        from vllm._aiter_ops import rocm_aiter_ops
+
+        if rocm_aiter_ops.is_enabled() or q_fp8.shape[1] != 1:
+            return stock(q_fp8, kv_cache_fp8, weights, context_lens, block_tables,
+                         schedule_metadata, max_model_len, *args, **kw)
+        return fp8_paged_mqa_logits_triton(q_fp8, kv_cache_fp8, weights, context_lens,
+                                           block_tables, max_model_len,
+                                           kv_cache_fp8.shape[1] > 1)
+
+    module.rocm_fp8_paged_mqa_logits = rocm_fp8_paged_mqa_logits
+
+
+def _indexer_gate(module) -> None:
+    """0.26's SparseAttnIndexer.forward_hip runs the ROCm op only with aiter and raises
+    otherwise; on gfx90a make the same call (op registered by _indexer_op). Also accept
+    upstream's skip_topk_buffer_clear (only set with the fused K-cache writer, which
+    lumi_ml4 keeps off)."""
+    import torch
+
+    cls = module.SparseAttnIndexer
+    stock_init, stock_hip = cls.__init__, cls.forward_hip
+
+    def __init__(self, *args, skip_topk_buffer_clear: bool = False, **kwargs):
+        if skip_topk_buffer_clear:
+            raise NotImplementedError("lumi_ml4: fused indexer K-cache writes are off")
+        stock_init(self, *args, **kwargs)
+
+    def forward_hip(self, hidden_states, q_fp8, k, weights):
+        from vllm._aiter_ops import rocm_aiter_ops
+
+        if rocm_aiter_ops.is_enabled():
+            return stock_hip(self, hidden_states, q_fp8, k, weights)
+        import vllm.v1.attention.ops.rocm_aiter_mla_sparse  # noqa: F401 - registers the op
+
+        return torch.ops.vllm.rocm_aiter_sparse_attn_indexer(
+            hidden_states, module._encode_layer_name(self.k_cache.prefix),
+            self.k_cache.kv_cache, q_fp8, k, weights, self.quant_block_size,
+            self.scale_fmt, self.topk_tokens, self.head_dim, self.max_model_len,
+            self.max_total_seq_len, self.topk_indices_buffer,
+            skip_k_cache_insert=self.skip_k_cache_insert)
+
+    cls.__init__ = __init__
+    cls.forward_hip = forward_hip
+
+
+def _kv_layer_config(module) -> None:
+    """Upstream's indexer cache annotates get_kv_cache_config with KVCacheLayerConfig (the
+    newer KV manager's per-layer policy); lumi_ml4 replaces that method with
+    get_kv_cache_spec (_indexer_cache_spec), so the name only has to exist."""
+    if "KVCacheLayerConfig" not in module.__dict__:
+        module.KVCacheLayerConfig = type("KVCacheLayerConfig", (), {
+            "__module__": module.__name__,
+            "__doc__": "lumi_ml4 placeholder: not used on vLLM 0.26."})
+
+
+HOOKS = {name: [graft.apply] for name in graft.GRAFTS}
+HOOKS["vllm.v1.kv_cache_interface"].append(_kv_layer_config)
+HOOKS.setdefault("vllm.model_executor.layers.fused_moe", []).append(_fused_moe_factory)
+HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
+    [_indexer_op, _indexer_logits])
+HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
+
+
+# ------------------------------------------------------------- vendored modules
+
+
+def _language_model_only(module) -> None:
+    """Serve the language model only: drop the vision encoder before the Mistral config
+    is adapted, so the architecture is MistralLarge4ForCausalLM rather than a multimodal
+    wrapper (the Pixtral-style tower is not ported)."""
+    stock = module.adapt_config_dict
+
+    def adapt_config_dict(config_dict, defaults, *args, **kwargs):
+        if config_dict.get("dsa"):
+            config_dict = {k: v for k, v in config_dict.items() if k != "vision_encoder"}
+            mm = dict(config_dict.get("multimodal") or {})
+            mm.pop("vision_encoder_args", None)
+            if "multimodal" in config_dict:
+                config_dict["multimodal"] = mm
+        return stock(config_dict, defaults, *args, **kwargs)
+
+    module.adapt_config_dict = adapt_config_dict
+
+
+def _mistral_mla(module) -> None:
+    """Mistral's attention builds vLLM's MLAAttention with upstream-only arguments; give
+    it 0.26's MLAAttention with KV sharing added (compat.MistralMLA)."""
+    from .compat import MistralMLA
+
+    module._MistralMLA = MistralMLA
+
+
+def _indexer_cache_spec(module) -> None:
+    """Upstream's indexer K cache describes itself with get_kv_cache_config (a newer KV
+    manager API); 0.26 asks layers for get_kv_cache_spec, as DeepSeek-V3.2's cache does."""
+    from .compat import indexer_cache_spec
+
+    module.MistralIndexerCache.get_kv_cache_spec = indexer_cache_spec
+
+
+VENDORED_HOOKS = {
+    "vllm.transformers_utils.configs.mistral": [_language_model_only],
+    "vllm.models.mistral.amd.attention": [_mistral_mla],
+    "vllm.models.mistral.amd.indexer": [_indexer_cache_spec],
+}
