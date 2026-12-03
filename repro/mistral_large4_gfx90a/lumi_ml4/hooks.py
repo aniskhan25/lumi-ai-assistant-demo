@@ -158,6 +158,26 @@ def _kv_layer_config(module) -> None:
             "__doc__": "lumi_ml4 placeholder: not used on vLLM 0.26."})
 
 
+def _router_guard(module) -> None:
+    """Under CUDA graphs a batch is padded to the captured size and the pad rows carry
+    whatever the graph pool held, sometimes NaN. ROCm's top-k softmax then gives a pad row
+    duplicate expert ids, and triton_unfused builds its dispatch maps from a bitmatrix
+    where duplicates collapse (V4.1's ROUTER_GUARD finding, lumi_dsv41/router_guard.py).
+    With graphs the 2-node engine hung on a 51-token prefill (job 24248872). nan_to_num in
+    place leaves finite rows bit-identical and allocates nothing in the graph pool."""
+    import torch
+
+    stock = module.vllm_topk_softmax
+
+    def vllm_topk_softmax(topk_weights, topk_indices, token_expert_indices, gating_output,
+                          *args, **kwargs):
+        torch.nan_to_num_(gating_output, nan=0.0)
+        return stock(topk_weights, topk_indices, token_expert_indices, gating_output,
+                     *args, **kwargs)
+
+    module.vllm_topk_softmax = vllm_topk_softmax
+
+
 def _mla_kv_sharing(module) -> None:
     """0.26's runner aliases a sharing layer to its source's KV cache only for Attention
     layers (isinstance check in get_kv_cache_spec); MLAAttention is not one. Without this
@@ -252,6 +272,8 @@ HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
 HOOKS.setdefault("vllm.model_executor.layers.quantization.quark.quark", []).append(_quark_fp8_block)
 HOOKS.setdefault("vllm.v1.worker.utils", []).append(_kv_sharing_groups)
+HOOKS.setdefault("vllm.model_executor.layers.fused_moe.router.fused_topk_router",
+                 []).append(_router_guard)
 HOOKS.setdefault("vllm.v1.worker.gpu_model_runner", []).extend(
     [_prompt_logprobs_slices, _mla_kv_sharing])
 
