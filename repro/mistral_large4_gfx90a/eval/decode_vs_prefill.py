@@ -105,9 +105,11 @@ def compare(base, model, prompt, max_tokens):
 
 def gold_nll(base, model, question, answer):
     q_ids = chat_ids(base, model, [{"role": "user", "content": question}])
-    full = chat_ids(base, model, [{"role": "user", "content": question},
-                                  {"role": "assistant", "content": answer}],
-                    add_generation_prompt=False)
+    # The Mistral tokenizer refuses a chat ending in an assistant turn (HTTP 400): append
+    # the answer's plain tokens to the prompt's instead.
+    ans = post(base, "/tokenize", {"model": model, "prompt": answer,
+                                   "add_special_tokens": False})["tokens"]
+    full = q_ids + ans
     lps = prefill_logprobs(base, model, full)[len(q_ids):]
     lps = [x for x in lps if x is not None]
     return {"tokens": len(lps), "nll": round(-sum(lps) / max(1, len(lps)), 4),
