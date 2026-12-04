@@ -21,7 +21,7 @@ import sys
 
 import torch
 
-N_LAYERS = 4
+N_LAYERS = int(os.environ.get("LC_LAYERS", "4"))  # make: truncation depth
 PROMPT = ("Janet's ducks lay 16 eggs per day. She eats three for breakfast every morning "
           "and bakes muffins for her friends every day with four. She sells the remainder "
           "at the farmers' market daily for $2 per fresh duck egg. How much in dollars does "
