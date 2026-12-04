@@ -1,0 +1,80 @@
+"""Does an inter-node RCCL all-reduce captured in a HIP graph hang at some sizes?
+
+With CUDA graphs the 2-node server hung on a 51-token prefill (graph size 56) while sizes
+1, 8 and 32 ran; py-spy showed every worker idle and rank 0 waiting on the step's GPU
+event. This replays, per token count, one all-reduce of [tokens, 6144] bf16 (the TP
+all-reduce after attention and MoE) eagerly and then inside a captured graph, on all
+ranks of a 2-node job. A replay that takes over WATCHDOG seconds is reported as a hang.
+
+    srun --ntasks-per-node=8 ... python graph_allreduce_check.py   (graph_allreduce_check.sh)
+"""
+
+import os
+import sys
+import threading
+import time
+
+import torch
+import torch.distributed as dist
+
+WATCHDOG = 90
+SIZES = [1, 8, 16, 32, 40, 48, 56, 64, 128, 256, 512]
+
+
+def main():
+    rank, world = int(os.environ["SLURM_PROCID"]), int(os.environ["SLURM_NTASKS"])
+    local = int(os.environ["SLURM_LOCALID"]) % torch.cuda.device_count()
+    torch.cuda.set_device(local)
+    dist.init_process_group("nccl", rank=rank, world_size=world,
+                            device_id=torch.device("cuda", local))
+    state = {"what": "start", "t": time.time()}
+
+    def watchdog():
+        while True:
+            time.sleep(5)
+            if time.time() - state["t"] > WATCHDOG:
+                print(f"rank {rank}: HANG in {state['what']} ({WATCHDOG} s)", flush=True)
+                os._exit(3)
+
+    threading.Thread(target=watchdog, daemon=True).start()
+
+    def step(what):
+        state.update(what=what, t=time.time())
+
+    stream = torch.cuda.Stream()
+    for n in SIZES:
+        x = torch.full((n, 6144), float(rank + 1), dtype=torch.bfloat16, device="cuda")
+        want = world * (world + 1) / 2
+        step(f"eager {n}")
+        y = x.clone()
+        dist.all_reduce(y)
+        torch.cuda.synchronize()
+        ok_eager = bool((y == want).all())
+        step(f"capture {n}")
+        g = torch.cuda.CUDAGraph()
+        buf = x.clone()
+        with torch.cuda.stream(stream):
+            dist.all_reduce(buf)  # warm the communicator on the capture stream
+        torch.cuda.synchronize()
+        with torch.cuda.graph(g, stream=stream):
+            dist.all_reduce(buf)
+        t0 = time.time()
+        for i in range(20):
+            buf.copy_(x)
+            step(f"replay {n} #{i}")
+            g.replay()
+            torch.cuda.synchronize()
+        ok_graph = bool((buf == want).all())
+        if rank == 0:
+            print(f"tokens {n:4d} ({n * 6144 * 2 / 1024:7.0f} KiB): eager ok={ok_eager} "
+                  f"graph ok={ok_graph} {1e6 * (time.time() - t0) / 20:8.0f} us/replay",
+                  flush=True)
+        dist.barrier()
+    if rank == 0:
+        print("GRAPH ALLREDUCE OK", flush=True)
+    dist.destroy_process_group()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
