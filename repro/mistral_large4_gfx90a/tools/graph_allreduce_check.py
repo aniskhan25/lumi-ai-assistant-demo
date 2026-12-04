@@ -32,7 +32,7 @@ def main():
     def watchdog():
         while True:
             time.sleep(5)
-            if time.time() - state["t"] > WATCHDOG:
+            if state["what"] != "done" and time.time() - state["t"] > WATCHDOG:
                 print(f"rank {rank}: HANG in {state['what']} ({WATCHDOG} s)", flush=True)
                 os._exit(3)
 
@@ -70,6 +70,7 @@ def main():
                   f"graph ok={ok_graph} {1e6 * (time.time() - t0) / 20:8.0f} us/replay",
                   flush=True)
         dist.barrier()
+    state["what"] = "done"  # the watchdog ignores teardown
     if rank == 0:
         print("GRAPH ALLREDUCE OK", flush=True)
     dist.destroy_process_group()
