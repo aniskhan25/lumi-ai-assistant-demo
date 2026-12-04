@@ -54,6 +54,7 @@ MASTER_PORT="1${SLURM_JOB_ID: -4}"
 # A private /dev/shm per node (another job's epilog can wipe the node-wide one) and a
 # node-local Triton cache (a cache on Lustre shared across nodes hangs compilation).
 srun --ntasks="${NNODES}" --ntasks-per-node=1 mkdir -p "/tmp/shm-${SLURM_JOB_ID}"
+[ "${STACKS:-0}" = 1 ] && mkdir -p "${LOG}/stacks"
 
 cat > "${LOG}/rank.sh" <<EOF
 #!/bin/bash
@@ -66,7 +67,7 @@ export MIOPEN_CUSTOM_CACHE_DIR="/tmp/miopen-cache-${USER}" MIOPEN_USER_DB_PATH="
 export FI_MR_CACHE_MONITOR=userfaultfd   # multi-node RCCL hang (laifs-container-recipes#44)
 export VLLM_USE_BREAKABLE_CUDAGRAPH=1
 export VLLM_ENGINE_READY_TIMEOUT_S=6000
-export LUMI_ML4_STACKS="${STACKS:-0}"
+export LUMI_ML4_STACKS="$([ "${STACKS:-0}" = 1 ] && echo "${LOG}/stacks")"
 RANK=\${SLURM_PROCID}
 EXTRA_RANK=()
 [ "\${RANK}" = 0 ] || EXTRA_RANK=(--headless)
@@ -104,13 +105,12 @@ grep -hE "KV cache|Maximum concurrency|Model loading took|weights" "${LOG}/serve
 
 if [ "${STACKS:-0}" = 1 ]; then
   # On the first engine stall, SIGUSR1 every vLLM process on both nodes: each prints its
-  # threads' Python stacks into server_rank*.log (sitecustomize.py, LUMI_ML4_STACKS).
+  # threads' Python stacks to ${LOG}/stacks/stacks-<host>-<pid>.txt (sitecustomize.py).
   ( until grep -q "No available shared memory broadcast block" "${LOG}/server_rank0.log" 2>/dev/null; do
       sleep 15; done
-    srun --overlap --ntasks="${NNODES}" --ntasks-per-node=1 bash -c '
-      for p in $(pgrep -u "$USER" -f "vllm serve|VLLM::"); do
-        tr "\0" "\n" < /proc/$p/environ 2>/dev/null | grep -qx "SLURM_JOB_ID=$SLURM_JOB_ID" && kill -USR1 $p
-      done; exit 0'
+    srun --overlap --ntasks="${NNODES}" --ntasks-per-node=1 bash -c "
+      for f in ${LOG}/stacks/stacks-\$(hostname)-*.txt; do p=\${f##*-}; kill -USR1 \${p%.txt}; done; exit 0"
+    sleep 5
     echo "STACKS dumped at ${SECONDS}s" ) &
 fi
 URL="http://${HEAD_NODE}:${PORT}"

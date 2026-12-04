@@ -17,9 +17,14 @@ _SYSTEM = "/usr/lib/python3.12/sitecustomize.py"
 if os.path.exists(_SYSTEM):
     runpy.run_path(_SYSTEM)
 
-if os.environ.get("LUMI_ML4_STACKS") == "1":
-    # Debug hangs: `kill -USR1 <pid>` prints every thread's Python stack to stderr.
+_STACKS = os.environ.get("LUMI_ML4_STACKS", "")
+if _STACKS and os.path.isdir(_STACKS):
+    # Debug hangs: every Python process (spawned vLLM workers included) registers here;
+    # `kill -USR1 <pid>` then writes all its threads' stacks to stacks-<host>-<pid>.txt.
     import faulthandler
     import signal
+    import socket
 
-    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    _stacks_file = open(os.path.join(
+        _STACKS, f"stacks-{socket.gethostname()}-{os.getpid()}.txt"), "w")
+    faulthandler.register(signal.SIGUSR1, file=_stacks_file, all_threads=True)
