@@ -41,23 +41,38 @@ def main():
     def step(what):
         state.update(what=what, t=time.time())
 
+    # AR=pynccl: vLLM's PyNcclCommunicator (the server's only TP all-reduce backend,
+    # out of place) instead of torch's c10d NCCL.
+    if os.environ.get("AR", "c10d") == "pynccl":
+        from vllm.distributed.device_communicators.pynccl import PyNcclCommunicator
+
+        comm = PyNcclCommunicator(dist.new_group(backend="gloo"),
+                                  device=torch.device("cuda", local))
+        comm.disabled = False
+
+        def all_reduce(t):
+            t.copy_(comm.all_reduce(t))
+    else:
+        all_reduce = dist.all_reduce
+    if rank == 0:
+        print("all-reduce:", os.environ.get("AR", "c10d"), flush=True)
     stream = torch.cuda.Stream()
     for n in SIZES:
         x = torch.full((n, 6144), float(rank + 1), dtype=torch.bfloat16, device="cuda")
         want = world * (world + 1) / 2
         step(f"eager {n}")
         y = x.clone()
-        dist.all_reduce(y)
+        all_reduce(y)
         torch.cuda.synchronize()
         ok_eager = bool((y == want).all())
         step(f"capture {n}")
         g = torch.cuda.CUDAGraph()
         buf = x.clone()
         with torch.cuda.stream(stream):
-            dist.all_reduce(buf)  # warm the communicator on the capture stream
+            all_reduce(buf)  # warm the communicator on the capture stream
         torch.cuda.synchronize()
         with torch.cuda.graph(g, stream=stream):
-            dist.all_reduce(buf)
+            all_reduce(buf)
         t0 = time.time()
         for i in range(20):
             buf.copy_(x)
