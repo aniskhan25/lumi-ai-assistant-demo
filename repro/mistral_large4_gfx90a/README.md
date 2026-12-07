@@ -6,11 +6,12 @@ DeepSeek-V4.1 port (`prod/deepseek-v41-gfx90a`, development on `exp/deepseek-v41
 The checkpoint is AMD's Quark MXFP4 build, run on **2 nodes (16 GCDs)**, language model
 only.
 
-> **Status (2026-12-03): phase 2 done, correct on 2 nodes (eager).** Mistral Large 4
-> (Quark MXFP4) serves on 16 GCDs with TP16 + EP: all 184 GSM8K answers that finished
-> are right (16 more hit the probe's client timeout while still reasoning), needles 6/6 at
-> 16k and 31k, decode agrees with prefill. 210k KV tokens per GCD at util 0.85. Next: phase 3
-> (CUDA graphs, FP8 cache, speed).
+> **Status (2026-12-07): phase 3 in progress, CUDA graphs work on 2 nodes.** Mistral Large 4
+> (Quark MXFP4) serves on 16 GCDs with TP16 + EP and PIECEWISE graphs (async scheduling
+> off): GSM8K 94–96 % of 200 (every miss ran out of the 4 096-token budget while reasoning),
+> needles 6/6 at 16k and 31k, decode agrees with prefill. 11 / 186 / 312 output tok/s at
+> 1 / 32 / 64 users (1k-token prompts); 169k KV tokens per GCD at util 0.85. Next: FP8
+> cache, util 0.90, then the per-step overhead (90 ms a token at one user).
 
 ## The checkpoint
 
@@ -197,6 +198,56 @@ What it took after phase 1, each found on the full model:
 the raw safetensors. All within 0.2–1.8 % at TP1 and at TP8 + EP, so kernels,
 quantisation, sharding and routing were right and only the shared-KV layers were left.
 
+## Phase 3 results (2 nodes, TP16 + EP, util 0.85, bf16 latent cache)
+
+### CUDA graphs: async scheduling deadlocks them across nodes
+
+With `cudagraph_mode: PIECEWISE` (breakable graphs, attention and the indexer eager between
+segments) the server hung on its first 51-token prefill (graph size 56); with graph sizes
+limited to 32 it hung later, on a 17k-token request. Every worker was idle in Python and
+rank 0's `WorkerAsyncOutputCopy` thread waited on the step's event (py-spy).
+
+| test | job | result |
+|---|---|---|
+| torch c10d / vLLM PyNccl all-reduce in one graph, 1–512 tokens × 6144, 2 nodes | 24258053, 24263119 | pass |
+| same, 150 separately captured graphs per size, eager work between replays | 24287215 | pass |
+| `torch.compile` without graphs (`CG_MODE=NONE`) | 24285313 | pass (GSM8K 94 %, needles 6/6), 198 tok/s: no faster than eager |
+| graphs, rocgdb at the stall (`STACKS=1`, `tools/gpu_dump.sh`) | 24286890 | all 16 GCDs in an RCCL bf16 Tree all-reduce: node 2's ranks wait to receive the result, node 1's never get node 2's data |
+| graphs, `NCCL_ALGO=Ring` | 24287216 | passes the 51-token prompt, hangs on the 17k request |
+| graphs, `--no-async-scheduling` | 24286891 | **pass**: GSM8K 96 %, needles 6/6, diag clean |
+
+So the trigger is async scheduling's output thread waiting on an event while replayed
+graphs carry inter-node collectives; the synthetic tests without it never hang. The exact
+mechanism inside HIP / RCCL is not pinned down. `serve_2node.sh` now adds
+`--no-async-scheduling` whenever `EAGER=0` (`ASYNC=1` to retry).
+
+rocgdb needs `-iex "set sysroot /"` when run inside the container: through `/proc/PID/root`
+it cannot read the libraries and, without the HSA runtime's debug symbols, reports no
+queues at all.
+
+### Graphs up to 64 tokens (jobs 24287607, 24287790)
+
+`CG_SIZES=1,2,4,8,16,24,32,40,48,56,64` (decode never exceeds `--max-num-seqs 64`): KV cache
+168 576 tokens per GCD, against 144 336 with the default sizes up to 512 and 210 240 eager.
+
+| check | result |
+|---|---|
+| smoke | 12/12 |
+| GSM8K 200, 4 096 tokens, 64 concurrent | 94 % in 777 s (eager / compile only: 1 678 s); misses are budget, not arithmetic |
+| needles 2k / 17k (probe), 16k / 31k × 10 / 50 / 90 % | 2/2, 6/6 |
+
+`vllm bench serve`, random 1 024-token prompts, 512 output tokens, `--ignore-eos`:
+
+| users | output tok/s | median TPOT | mean TTFT |
+|---|---|---|---|
+| 1 | 11.0 | 90.6 ms | 0.12 s |
+| 32 | 186 | 164 ms | 5.9 s |
+| 64 | 312 | 174 ms | 8.8 s |
+
+90 ms a step at one user is overhead, not bandwidth: 52B active parameters at MXFP4 are
+under 2 GB read per GCD a step, a millisecond or two of HBM time. Suspects: 144 inter-node all-reduces a step, and 72 eager attention +
+indexer breaks between graph segments.
+
 ## Verdict
 
 Go. The port is about as large as V4.1's, but a different kind of work:
@@ -218,7 +269,8 @@ Go. The port is about as large as V4.1's, but a different kind of work:
    `exp/aitta-best-configs` multi-node launcher. Needs `FI_MR_CACHE_MONITOR=userfaultfd`,
    a private `/dev/shm` and a node-local Triton cache. Check GSM8K 200, needles at
    16k / 64k, and decode against prefill.
-3. Speed, one variant per allocation: TP8 × PP2, DSpark, MoE tiles, sparse kernel launch
+3. Speed, one variant per allocation: ✅ CUDA graphs (async scheduling off); FP8 cache, util
+   0.90, TP8 × PP2, DSpark, MoE tiles, sparse kernel launch
    options at top-k 2048, prefix caching, max-num-seqs.
 4. `prod/mistral-large4-gfx90a`: the `lumi-ml4` wheel, image and 2-node `serve.sh`.
 
