@@ -245,8 +245,8 @@ queues at all.
 | 64 | 312 | 174 ms | 8.8 s |
 
 90 ms a step at one user is overhead, not bandwidth: 52B active parameters at MXFP4 are
-under 2 GB read per GCD a step, a millisecond or two of HBM time. Suspects: 144 inter-node all-reduces a step, and 72 eager attention +
-indexer breaks between graph segments.
+under 2 GB read per GCD a step, a millisecond or two of HBM time. Suspects: 144 inter-node
+all-reduces a step, and 72 eager attention + indexer breaks between graph segments.
 
 ## Verdict
 
