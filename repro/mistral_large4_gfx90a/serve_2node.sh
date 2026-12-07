@@ -15,7 +15,7 @@
 #   sbatch repro/mistral_large4_gfx90a/serve_2node.sh
 #   EAGER=0 KV=fp8 DIAG=1 LONG=1 sbatch repro/mistral_large4_gfx90a/serve_2node.sh
 #
-# EAGER=1 (default): no CUDA graphs; EAGER=0 CG_SIZES=1,2,4: graph sizes. EP=0: TP-only MoE. KV=auto|fp8: latent cache dtype. PROBE=1: smoke, GSM8K
+# EAGER=1 (default): no CUDA graphs; EAGER=0 CG_SIZES=1,2,4: graph sizes; CG_MODE=NONE: torch.compile without graphs. EP=0: TP-only MoE. KV=auto|fp8: latent cache dtype. PROBE=1: smoke, GSM8K
 # (PROBE_GSM8K_N, default 200; PROBE_GSM8K_TOKENS, default 4096: the model reasons by
 # default), needles. DIAG=1: decode vs prefill. LONG=1: needles at
 # 16k / 31k. STACKS=1: Python stacks of all processes at the first engine stall. HOLD=1: keep serving after the checks until the walltime. Extra vllm serve
@@ -44,7 +44,7 @@ ARGS=(--served-model-name ml4 --host 0.0.0.0 --port "${PORT}"
 if [ "${EAGER:-1}" = 1 ]; then
   ARGS+=(--enforce-eager)
 else
-  ARGS+=(--compilation-config "{\"cudagraph_mode\":\"PIECEWISE\"${CG_SIZES:+,\"cudagraph_capture_sizes\":[${CG_SIZES}]}}")
+  ARGS+=(--compilation-config "{\"cudagraph_mode\":\"${CG_MODE:-PIECEWISE}\"${CG_SIZES:+,\"cudagraph_capture_sizes\":[${CG_SIZES}]}}")
 fi
 # shellcheck disable=SC2206
 ARGS+=(${EXTRA:-})
