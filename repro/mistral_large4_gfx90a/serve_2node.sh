@@ -148,7 +148,9 @@ fi
 # PROMPTS_PER_SLOT (2) prompts per slot, after a warm-up.
 if [ "${BENCH:-0}" = 1 ]; then
   bench() {  # concurrency, prompts, input len, output len, result name
-    "${RUN[@]}" vllm bench serve --backend openai-chat --endpoint /v1/chat/completions \
+    # The plugin's config parser (sitecustomize) reads params.json; stock 0.26 cannot.
+    "${RUN[@]}" env PYTHONPATH="${HERE}:/opt/venv/lib/python3.12/site-packages" \
+      vllm bench serve --backend openai-chat --endpoint /v1/chat/completions \
       --base-url "${URL}" --model ml4 --tokenizer "${MODEL}" --tokenizer-mode mistral \
       --dataset-name random --random-input-len "$3" --random-output-len "$4" --ignore-eos \
       --num-prompts "$2" --max-concurrency "$1" \
