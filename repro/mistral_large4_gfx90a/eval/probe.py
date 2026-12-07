@@ -137,7 +137,7 @@ def main():
               flush=True)
 
     for n in (2000, 16000):
-        r = chat(a.base_url, a.model, needle_prompt(n), 32)
+        r = chat(a.base_url, a.model, needle_prompt(n), 512)  # room to reason first
         r.update(target_tokens=n, ok="48213" in r["text"], garbage=looks_garbage(r["text"]))
         report["needle"].append(r)
         print(f"[needle] prompt_tokens={r['prompt_tokens']} ok={r['ok']} :: {r['text'][:80]!r}",
