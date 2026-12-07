@@ -57,7 +57,13 @@ def main():
     if rank == 0:
         print("all-reduce:", os.environ.get("AR", "c10d"), flush=True)
     stream = torch.cuda.Stream()
-    for n in SIZES:
+    # GRAPHS=N: per size, N separately captured graphs of one all-reduce each, replayed in
+    # turn with an eager kernel between them, as the breakable-graph server does (one
+    # segment per layer half, attention eager in between, ~73 segments x every size).
+    graphs_per_size = int(os.environ.get("GRAPHS", "1"))
+    sizes = [int(v) for v in os.environ["SIZES"].split(",")] if "SIZES" in os.environ else SIZES
+    keep = []  # graphs of earlier sizes stay alive, as the server keeps every size's
+    for n in sizes:
         x = torch.full((n, 6144), float(rank + 1), dtype=torch.bfloat16, device="cuda")
         want = world * (world + 1) / 2
         step(f"eager {n}")
@@ -66,23 +72,30 @@ def main():
         torch.cuda.synchronize()
         ok_eager = bool((y == want).all())
         step(f"capture {n}")
-        g = torch.cuda.CUDAGraph()
-        buf = x.clone()
-        with torch.cuda.stream(stream):
-            all_reduce(buf)  # warm the communicator on the capture stream
-        torch.cuda.synchronize()
-        with torch.cuda.graph(g, stream=stream):
-            all_reduce(buf)
+        bufs, graphs = [], []
+        for _ in range(graphs_per_size):
+            g = torch.cuda.CUDAGraph()
+            buf = x.clone()
+            with torch.cuda.stream(stream):
+                all_reduce(buf)  # warm the communicator on the capture stream
+            torch.cuda.synchronize()
+            with torch.cuda.graph(g, stream=stream):
+                all_reduce(buf)
+            bufs.append(buf)
+            graphs.append(g)
+        keep.append(graphs)
         t0 = time.time()
         for i in range(20):
-            buf.copy_(x)
             step(f"replay {n} #{i}")
-            g.replay()
+            for buf, g in zip(bufs, graphs):
+                buf.copy_(x)  # eager work between graph segments
+                g.replay()
             torch.cuda.synchronize()
-        ok_graph = bool((buf == want).all())
+        ok_graph = all(bool((b == want).all()) for b in bufs)
         if rank == 0:
-            print(f"tokens {n:4d} ({n * 6144 * 2 / 1024:7.0f} KiB): eager ok={ok_eager} "
-                  f"graph ok={ok_graph} {1e6 * (time.time() - t0) / 20:8.0f} us/replay",
+            print(f"tokens {n:4d} ({n * 6144 * 2 / 1024:7.0f} KiB) x {graphs_per_size} graphs: "
+                  f"eager ok={ok_eager} graph ok={ok_graph} "
+                  f"{1e6 * (time.time() - t0) / 20 / graphs_per_size:8.0f} us/replay",
                   flush=True)
         dist.barrier()
     state["what"] = "done"  # the watchdog ignores teardown

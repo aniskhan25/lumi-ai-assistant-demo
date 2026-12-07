@@ -7,7 +7,7 @@
 #SBATCH --gpus-per-node=8
 #SBATCH --cpus-per-task=7
 #SBATCH --mem=0
-#SBATCH --time=00:15:00
+#SBATCH --time=00:20:00
 #SBATCH --output=ml4-ar-graph-%j.out
 # Inter-node RCCL all-reduce inside HIP graphs, sizes as in the TP16 server (see .py).
 # The environment is serve_2node.sh's. Extra env (e.g. NCCL_PROTO=Simple) passes through.
