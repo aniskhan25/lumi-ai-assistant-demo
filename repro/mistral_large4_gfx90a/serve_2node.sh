@@ -107,13 +107,16 @@ grep -hE "KV cache|Maximum concurrency|Model loading took|weights" "${LOG}/serve
 if [ "${STACKS:-0}" = 1 ]; then
   # On the first engine stall, SIGUSR1 every vLLM process on both nodes: each prints its
   # threads' Python stacks to ${LOG}/stacks/stacks-<host>-<pid>.txt (sitecustomize.py), and
-  # py-spy --native dumps to ${LOG}/spy (PYSPY: path to the py-spy binary).
+  # py-spy --native dumps to ${LOG}/spy (PYSPY: path to the py-spy binary), and rocgdb's
+  # in-flight GPU dispatches per worker to ${LOG}/gpu (tools/gpu_dump.sh).
   ( until grep -q "No available shared memory broadcast block" "${LOG}/server_rank0.log" 2>/dev/null; do
       sleep 15; done
     srun --overlap --ntasks="${NNODES}" --ntasks-per-node=1 \
       env PYSPY="${PYSPY:-py-spy}" "${HERE}/tools/spy_dump.sh" "${LOG}/spy"
     srun --overlap --ntasks="${NNODES}" --ntasks-per-node=1 bash -c "
       for f in ${LOG}/stacks/stacks-\$(hostname)-*.txt; do p=\${f##*-}; kill -USR1 \${p%.txt}; done; exit 0"
+    srun --overlap --gpus-per-node=8 --ntasks="${NNODES}" --ntasks-per-node=1 \
+      singularity exec "${CONTAINER}" "${HERE}/tools/gpu_dump.sh" "${LOG}/gpu"
     sleep 5
     echo "STACKS dumped at ${SECONDS}s" ) &
 fi
