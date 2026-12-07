@@ -18,7 +18,7 @@
 # EAGER=1 (default): no CUDA graphs; EAGER=0 CG_SIZES=1,2,4: graph sizes; CG_MODE=NONE: torch.compile without graphs. EP=0: TP-only MoE. KV=auto|fp8: latent cache dtype. PROBE=1: smoke, GSM8K
 # (PROBE_GSM8K_N, default 200; PROBE_GSM8K_TOKENS, default 4096: the model reasons by
 # default), needles. DIAG=1: decode vs prefill. LONG=1: needles at
-# 16k / 31k. STACKS=1: Python stacks of all processes at the first engine stall. HOLD=1: keep serving after the checks until the walltime. Extra vllm serve
+# 16k / 31k. BENCH=1: decode sweep at 1 / 32 / 64 users (see below). STACKS=1: Python stacks of all processes at the first engine stall. HOLD=1: keep serving after the checks until the walltime. Extra vllm serve
 # arguments: EXTRA="...". UTIL (default 0.85): prompt_logprobs over the 204 800-token
 # vocabulary needs ~6 GiB the profile run does not see; 0.90 runs out of memory on them.
 set -euo pipefail
@@ -45,6 +45,10 @@ if [ "${EAGER:-1}" = 1 ]; then
   ARGS+=(--enforce-eager)
 else
   ARGS+=(--compilation-config "{\"cudagraph_mode\":\"${CG_MODE:-PIECEWISE}\"${CG_SIZES:+,\"cudagraph_capture_sizes\":[${CG_SIZES}]}}")
+  # With graphs, async scheduling deadlocks the 2-node server: an inter-node RCCL Tree or
+  # Ring all-reduce in a replayed graph never receives node 2's data while the worker's
+  # output thread waits on the step's event (rocgdb, job 24286890). ASYNC=1 to retry.
+  [ "${ASYNC:-0}" = 1 ] || ARGS+=(--no-async-scheduling)
 fi
 # shellcheck disable=SC2206
 ARGS+=(${EXTRA:-})
@@ -138,6 +142,30 @@ fi
 if [ "${LONG:-0}" = 1 ]; then
   "${RUN[@]}" python "${HERE}/eval/long_context_check.py" "${URL}" ml4 "${GSM8K}" ${LONG_LENGTHS:-16000 31000} \
     | tee "${LOG}/long.txt" || STATUS=1
+fi
+# BENCH=1: streaming `vllm bench serve` sweep as on the V4.1 branch (run_v4_serve.sh), random
+# WORKLOADS in:out tokens (default 1024:512, --ignore-eos) at CONCURRENCIES (1 32 64),
+# PROMPTS_PER_SLOT (2) prompts per slot, after a warm-up.
+if [ "${BENCH:-0}" = 1 ]; then
+  bench() {  # concurrency, prompts, input len, output len, result name
+    "${RUN[@]}" vllm bench serve --backend openai-chat --endpoint /v1/chat/completions \
+      --base-url "${URL}" --model ml4 --tokenizer "${MODEL}" --tokenizer-mode mistral \
+      --dataset-name random --random-input-len "$3" --random-output-len "$4" --ignore-eos \
+      --num-prompts "$2" --max-concurrency "$1" \
+      --percentile-metrics ttft,tpot,itl,e2el --metric-percentiles 50,99 \
+      --save-result --result-dir "${LOG}" --result-filename "$5.json" \
+      | grep -E "Output token throughput|Mean TTFT|Median TPOT|P99 TPOT|Successful|Error" || STATUS=1
+  }
+  WORKLOADS="${WORKLOADS:-1024:512}"
+  first="${WORKLOADS%% *}"
+  echo "=== warm-up ==="; bench 4 4 "${first%%:*}" "${first##*:}" warmup
+  for w in ${WORKLOADS}; do
+    for c in ${CONCURRENCIES:-1 32 64}; do
+      n=$((c * ${PROMPTS_PER_SLOT:-2})); [ "${n}" -lt 4 ] && n=4
+      echo "=== bench c=${c} n=${n} in:out=${w} ==="
+      bench "${c}" "${n}" "${w%%:*}" "${w##*:}" "serve_c${c}_i${w%%:*}_o${w##*:}"
+    done
+  done
 fi
 echo "CHECKS STATUS=${STATUS} (results in ${LOG})"
 if [ "${HOLD:-0}" = 1 ]; then wait "${SERVER}"; fi
