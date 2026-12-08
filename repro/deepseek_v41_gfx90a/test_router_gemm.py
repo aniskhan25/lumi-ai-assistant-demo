@@ -23,6 +23,7 @@ import test_score_gemm as tsg  # noqa: E402
 K, N = 5120, 384
 tsg.K, tsg.NS = K, (N,)
 tsg.MS = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128)
+tsg.CHECK_V4_TARGET = False  # V4's attention patch target; not V4.1's path
 
 dev = "cuda"
 torch.manual_seed(0)

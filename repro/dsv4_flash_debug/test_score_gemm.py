@@ -54,11 +54,16 @@ def configs(M):
             yield (bm, bn, bk, sk, 4)
 
 
+# V4's SCORE_GEMM patch target; V4.1's router test (which only reuses the sweep) turns it off.
+CHECK_V4_TARGET = True
+
+
 def main():
     print(torch.cuda.get_device_name(), torch.__version__)
-    from vllm.models.deepseek_v4.attention import DeepseekV4Attention  # what install() patches
+    if CHECK_V4_TARGET:
+        from vllm.models.deepseek_v4.attention import DeepseekV4Attention  # what install() patches
 
-    assert hasattr(DeepseekV4Attention, "attn_gemm_parallel_execute")
+        assert hasattr(DeepseekV4Attention, "attn_gemm_parallel_execute")
     best = {}
     stock_us = {}
     for N in NS:
