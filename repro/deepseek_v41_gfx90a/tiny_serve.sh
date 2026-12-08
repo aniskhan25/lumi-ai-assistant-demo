@@ -19,7 +19,9 @@ SERVER=$!
 trap 'kill ${SERVER} 2>/dev/null; wait ${SERVER} 2>/dev/null' EXIT
 SECONDS=0
 until curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/v1/models" >/dev/null 2>&1; do
-  if ! kill -0 "${SERVER}" 2>/dev/null || [ "${SECONDS}" -gt 1200 ]; then
+  # The API server can outlive a dead engine core (job 24311585): fail on its message too.
+  if ! kill -0 "${SERVER}" 2>/dev/null || [ "${SECONDS}" -gt 1200 ] \
+      || grep -aqE "EngineDeadError|Engine core initialization failed" "${LOG}"; then
     echo "SERVER_FAILED after ${SECONDS}s (${LOG})"
     grep -vE "amdsmi|pynvml|FutureWarning" "${LOG}" | grep -E "Error|error|Traceback|File \"|raise|^\S" | tail -40
     exit 1

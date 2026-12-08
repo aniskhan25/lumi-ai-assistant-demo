@@ -862,7 +862,33 @@ def _empty_prefill_chunks(module) -> None:
     cls.get_prefill_chunk_plan = get_prefill_chunk_plan
 
 
+def _engram_config_030(module) -> None:
+    """The vendored EngramConfig (upstream 2026-11) where vLLM 0.30's engine expects its own
+    (2026-09). 0.30's own class does not fit V4.1's code (it requires CUDA in
+    verify_model_config and lacks use_thp / resolve_dp_shared_memory), so vendored config
+    stays and gets the two methods 0.30's VllmConfig calls on it (_resolve_and_verify_
+    engram_config and compute_hash): tiny-model job 24311585 died in the engine-core
+    handshake on verify_load_config. Both are 0.30's definitions."""
+    cls = module.EngramConfig
+
+    def verify_load_config(self, load_config) -> None:
+        """Shared tables require a loader that invokes parameter weight callbacks."""
+        if self.dp_shared_memory and load_config.load_format not in ("auto", "safetensors", "pt"):
+            raise ValueError("dp_shared_memory requires load_format 'auto', 'safetensors' or "
+                             f"'pt'; got {load_config.load_format!r}.")
+
+    def compute_hash(self) -> str:
+        from vllm.config.utils import get_hash_factors, hash_factors
+
+        return hash_factors(get_hash_factors(self, set()))
+
+    for f in (verify_load_config, compute_hash):
+        if not hasattr(cls, f.__name__):
+            setattr(cls, f.__name__, f)
+
+
 VENDORED_HOOKS = {
+    "vllm.config.engram": [_engram_config_030],
     "vllm.v1.attention.backends.mla.sparse_swa": [_empty_prefill_chunks],
     "vllm.models.deepseek_v41.common.engram": [_debug_engram],
     "vllm.model_executor.layers.mhc": [_mhc_no_tilelang, _mhc_triton],
