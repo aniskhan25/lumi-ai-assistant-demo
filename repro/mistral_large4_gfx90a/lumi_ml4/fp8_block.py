@@ -2,8 +2,8 @@
 
 Mistral Large 4's Quark checkpoint stores its dense linears (attention wq / wo, indexer
 wq_b, shared experts, layer 0's MLP) as FP8 e4m3 with a float32 scale per 128x128 weight
-block and dynamic FP8 activations per 128-column group. vLLM 0.26's Quark config has no
-scheme for that (upstream main added QuarkW8A8Fp8PerBlock), and gfx90a has no FP8 units.
+block and dynamic FP8 activations per 128-column group. vLLM 0.30's QuarkW8A8Fp8PerBlock
+runs that as FP8 GEMMs, and gfx90a has no FP8 units.
 
 QuarkFp8BlockBf16 loads the FP8 weight and its block scales, dequantises once to bf16
 (exact: e4m3 times a scale is rounded to bf16 only once), and at run time rounds the
@@ -127,18 +127,30 @@ def scheme_class():
 
 
 def install(quark_module) -> None:
-    """Hook on vllm...quark.quark: route block-FP8 configs to QuarkFp8BlockBf16."""
+    """Hook on vllm...quark.quark (vLLM 0.30): QuarkConfig picks a scheme class in
+    _get_scheme_cls_from_config and builds it in init_scheme, which accepts only its own
+    classes. Block-FP8 configs get QuarkFp8BlockBf16 (inputs rounded through FP8) or its
+    weight-only variant; init_scheme builds those itself. No quant keys: the layers run
+    bf16 GEMMs, so nothing downstream should fuse an FP8 activation quant into them."""
     cls = quark_module.QuarkConfig
     if getattr(cls, "_lumi_ml4_fp8_block", False):
         return
-    stock = cls._get_scheme_from_config
-    scheme = scheme_class()
+    base = scheme_class()
+    weight_only = type("QuarkFp8BlockBf16WeightOnly", (base,),
+                       {"__init__": lambda self: base.__init__(self, round_inputs=False)})
+    stock_cls, stock_init = cls._get_scheme_cls_from_config, cls.init_scheme
 
-    def _get_scheme_from_config(self, config, *args, **kwargs):
+    def _get_scheme_cls_from_config(self, config, *args, **kwargs):
         w, i = config.get("weight"), config.get("input_tensors")
         if not config.get("output_tensors") and not config.get("bias") and is_block_fp8(w, i):
-            return scheme(round_inputs=i is not None)
-        return stock(self, config, *args, **kwargs)
+            return None, None, (base if i is not None else weight_only)
+        return stock_cls(self, config, *args, **kwargs)
 
-    cls._get_scheme_from_config = _get_scheme_from_config
+    def init_scheme(self, scheme_cls, *args, **kwargs):
+        if isinstance(scheme_cls, type) and issubclass(scheme_cls, base):
+            return scheme_cls()
+        return stock_init(self, scheme_cls, *args, **kwargs)
+
+    cls._get_scheme_cls_from_config = _get_scheme_cls_from_config
+    cls.init_scheme = init_scheme
     cls._lumi_ml4_fp8_block = True
