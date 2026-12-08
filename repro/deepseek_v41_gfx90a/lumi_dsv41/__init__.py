@@ -87,8 +87,15 @@ def _config_class(model_configs):
             for hf in (model_config.hf_config, model_config.hf_text_config):
                 # Language model only: no vision tower, so no image-sentinel routing.
                 hf.vision_n_layers = 0
-                quant = getattr(hf, "quantization_config", None)
-                if quant is not None and quant.get("quant_method") == "fp8":
+            # 0.30 resolves the method from model_arch_config.quantization_config, a copy
+            # taken before this hook runs (config/model.py _verify_quantization; as
+            # 0.30's KimiK3ForConditionalGenerationConfig): rewrite it there too, or the
+            # vendored base config is used and passes Mxfp4MoEMethod an activation_key
+            # 0.30 lacks (tiny-model job 24310965).
+            for cfg in (model_config.hf_config, model_config.hf_text_config,
+                        getattr(model_config, "model_arch_config", None)):
+                quant = getattr(cfg, "quantization_config", None)
+                if isinstance(quant, dict) and quant.get("quant_method") == "fp8":
                     quant["quant_method"] = "deepseek_v41_fp8"
 
         @staticmethod
