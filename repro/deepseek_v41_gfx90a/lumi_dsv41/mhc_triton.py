@@ -88,10 +88,12 @@ TILED_MIN_TOKENS = 96
 TILED_CFG = (64, 64, 512, 4)
 # Extra AMD launch options for the tiled prenorm GEMM.
 TILED_KW: dict = {}
-# Prefill-sized batches: 64 x 32 tiles over 2048-wide chunks with kpack 2. test_mhc_triton.py
-# section 9 (job 23993866), whole delayed-pre call: 0.311 -> 0.236 ms at 2048 tokens; no gain
-# at 96 (0.104) or 384 (0.104 -> 0.102), so from 1024 tokens on only.
-TILED_LARGE_MIN, TILED_CFG_LARGE, TILED_KW_LARGE = 1024, (64, 32, 2048, 4), {"kpack": 2}
+# Prefill-sized batches: 64 x 32 tiles over 2048-wide chunks. test_mhc_triton.py section 9
+# (job 23993866, Triton 3.6), whole delayed-pre call: 0.311 -> 0.236 ms at 2048 tokens with
+# kpack 2; no gain at 96 (0.104) or 384 (0.104 -> 0.102), so from 1024 tokens on only.
+# Triton 3.7.1 (LAIF 20261203, job 24310964): kpack 2 now costs 1.39x (0.321 ms); the same
+# tile with kpack 1 is the best launch, 0.231 ms.
+TILED_LARGE_MIN, TILED_CFG_LARGE, TILED_KW_LARGE = 1024, (64, 32, 2048, 4), {}
 
 
 @triton.jit
