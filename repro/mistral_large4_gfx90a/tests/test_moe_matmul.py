@@ -128,7 +128,8 @@ def ROUTE(ids, wts):
 
 
 # Served tiles (lumi_ml4/moe_small.py): tokens <= m_max -> (block_n, split_k).
-SERVED = {"gate_up": [(8192, (128, 1))], "down": [(8192, (128, 1))]}
+SERVED = {"gate_up": [(4, (32, 1)), (64, (128, 2)), (8192, (128, 1))],
+          "down": [(4, (32, 2)), (512, (128, 2)), (8192, (128, 1))]}
 OVR: dict = {}  # launch overrides applied on top of the AMD default flags
 _stock_amd = of.make_default_opt_flags_amd
 

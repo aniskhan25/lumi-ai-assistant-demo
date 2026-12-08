@@ -27,10 +27,11 @@ def register() -> None:
     from vllm.platforms import current_platform
 
     if current_platform.is_rocm():
-        from . import compat, sparse_mla
+        from . import compat, moe_small, sparse_mla
 
         compat.install()
         sparse_mla.install()
+        moe_small.install()  # MoE routing blocks and expert GEMM tiles for ML4's shapes
 
 
 def _w4a16(quant: dict) -> int:
