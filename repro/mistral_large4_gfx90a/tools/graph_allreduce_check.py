@@ -21,6 +21,47 @@ WATCHDOG = 90
 SIZES = [1, 8, 16, 32, 40, 48, 56, 64, 128, 256, 512]
 
 
+def async_copy_replays(n, x, bufs, graphs, step, rank):
+    """ASYNC_COPY=1: replay as vLLM's async scheduling does. The main thread never waits
+    for the step it just launched: it launches step i+1 and then waits for step i's
+    output. A worker thread copies each step's output to pinned host memory on a separate
+    stream after an event and blocks in Event.synchronize (WorkerAsyncOutputCopy)."""
+    import concurrent.futures
+
+    reps = int(os.environ.get("REPLAYS", "300"))
+    copy_stream = torch.cuda.Stream()
+    host = torch.empty((2, 64), dtype=torch.bfloat16, pin_memory=True)
+    pool = concurrent.futures.ThreadPoolExecutor(1)
+
+    def copy_out(i, ev):
+        with torch.cuda.stream(copy_stream):
+            copy_stream.wait_event(ev)
+            host[i % 2].copy_(bufs[-1][0, :64], non_blocking=True)
+            done = torch.cuda.Event()
+            done.record(copy_stream)
+        done.synchronize()
+        return float(host[i % 2][0])
+
+    prev = None
+    t0 = time.time()
+    for i in range(reps):
+        step(f"async replay {n} #{i}")
+        for buf, g in zip(bufs, graphs):
+            buf.copy_(x)
+            g.replay()
+        ev = torch.cuda.Event()
+        ev.record()
+        fut = pool.submit(copy_out, i, ev)
+        if prev is not None:
+            prev.result()
+        prev = fut
+    prev.result()
+    torch.cuda.synchronize()
+    if rank == 0:
+        print(f"tokens {n:4d} async copy: {reps} steps ok, "
+              f"{1e6 * (time.time() - t0) / reps:8.0f} us/step", flush=True)
+
+
 def main():
     rank, world = int(os.environ["SLURM_PROCID"]), int(os.environ["SLURM_NTASKS"])
     local = int(os.environ["SLURM_LOCALID"]) % torch.cuda.device_count()
@@ -57,6 +98,7 @@ def main():
     if rank == 0:
         print("all-reduce:", os.environ.get("AR", "c10d"), flush=True)
     stream = torch.cuda.Stream()
+    # ASYNC_COPY=1: also replay with an output-copy thread, as async scheduling does.
     # GRAPHS=N: per size, N separately captured graphs of one all-reduce each, replayed in
     # turn with an eager kernel between them, as the breakable-graph server does (one
     # segment per layer half, attention eager in between, ~73 segments x every size).
@@ -84,6 +126,8 @@ def main():
             bufs.append(buf)
             graphs.append(g)
         keep.append(graphs)
+        if os.environ.get("ASYNC_COPY") == "1":
+            async_copy_replays(n, x, bufs, graphs, step, rank)
         t0 = time.time()
         for i in range(20):
             step(f"replay {n} #{i}")
