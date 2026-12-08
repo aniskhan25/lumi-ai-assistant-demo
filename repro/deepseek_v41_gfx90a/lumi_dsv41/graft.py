@@ -1,9 +1,10 @@
-"""Execute single upstream definitions inside vLLM 0.26's engine-side modules.
+"""Execute single upstream definitions inside the container's engine-side modules.
 
 Engine modules (configs, distributed, platforms, KV-cache specs, the attention backend
-base, the loader) stay 0.26's. Where upstream only added self-contained helpers, each
+base, the loader) stay the container's (vLLM 0.30). Names 0.30 defines natively are not
+listed (grafting skips a name the module already has). Where upstream only added self-contained helpers, each
 statement is taken from upstream's file (../vendor/graft, byte-for-byte upstream) and run
-in 0.26's module, so it sees 0.26's globals. Names it refers to that 0.26's module lacks
+in the container's module, so it sees its globals. Names it refers to that the module lacks
 are grafted first from the same file: its imports and helper definitions.
 
 The loader applies these right after each module executes (post-import hook), so import
@@ -20,18 +21,14 @@ GRAFT_ROOT = ROOT / "vendor" / "graft" / "vllm"
 GRAFTS = {
     "vllm.config.multimodal": ["MultiModalDummyOptions"],
     "vllm.config.utils": ["CompileFactors", "get_compile_factors"],
-    "vllm.distributed.device_communicators.shm_broadcast": ["SHM_PATH", "check_shm_free_space"],
     "vllm.distributed.kv_transfer.kv_connector.utils": ["kv_connector_may_load_foreign_kv"],
-    "vllm.forward_context": ["in_piecewise_cudagraph"],
-    "vllm.model_executor.layers.fusion.quant_activation": ["get_input_quant_key"],
     "vllm.model_executor.model_loader.weight_utils": ["make_attention_sink"],
-    "vllm.platforms.rocm": ["_ON_RDNA", "get_cdna_version"],
     "vllm.utils.cpu_resource_utils": ["get_available_memory"],
     "vllm.utils.deep_gemm": [
         "fp8_fp4_paged_sparse_mqa_logits", "fp8_fp4_sparse_mqa_logits",
         "get_paged_mqa_page_sizes", "get_paged_sparse_mqa_logits_metadata",
         "get_sparse_mqa_logits_metadata", "has_deep_gemm_sparse_mqa",
-        "mqa_logits_mx_inputs", "mqa_logits_use_mx_scales", "native_next_n_supported",
+        "mqa_logits_mx_inputs", "mqa_logits_use_mx_scales",
     ],
     "vllm.v1.attention.backend": ["max_decode_query_len"],
     "vllm.v1.kv_cache_interface": ["get_block_table_width"],

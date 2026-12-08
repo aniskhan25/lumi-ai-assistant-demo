@@ -130,11 +130,10 @@ if [ "${V41:-0}" = 1 ]; then
   # layers in one: with dense retention every sliding-window block is hashed and queued
   # for reuse, so a cached prefix is evicted after 200-400k tokens of other prefill (job
   # 23910870), not the 2.24M the pool holds. Keep sliding-window tails once per
-  # RETENTION tokens and at each prompt's end (the next agentic turn's hit) only.
+  # RETENTION tokens and at each prompt's end (the next agentic turn's hit) only. The
+  # plugin turns it into vLLM 0.30's cache_config.prefix_cache_retention_interval
+  # (RETENTION=dense: dense; =0: 0.30's default, semantic checkpoints only).
   export DSV41_RETENTION="${RETENTION:-4096}"
-  if [ "${PREFIX_CACHING:-0}" = 1 ] && [ "${RETENTION:-4096}" != dense ]; then
-    export VLLM_PREFIX_CACHE_RETENTION_INTERVAL="${RETENTION:-4096}"
-  fi
   # CUSTOM_AR=1 comes from the V4 plugin (custom_ar.py): model-independent.
   # MOE_SMALL=1: only moe_small's pack_bitmatrix row blocks (shape-free); its expert GEMM
   # tiles are for V4's TP shapes (N 512 per rank), V4.1 runs whole experts under EP.

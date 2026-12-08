@@ -2,12 +2,14 @@
 
     python vendor_sync.py <upstream vllm checkout> <commit>
 
-Three groups, from the static import closure against LAIF's vLLM 0.26 (README, phase 2):
+Groups, from the static import closure against the container's vLLM (import_audit.py;
+LAIF 20261203 = vLLM 0.30, upstream 2026-09-21). Files whose code is identical to 0.30's
+(docstrings aside) are not vendored: 0.30's copy serves both the engine and the model.
 - MODEL: vllm/models/deepseek_v41 without nvidia/ and the opt-in AMD monokernel;
-- NEW: model-side modules 0.26 does not have;
-- SHADOW: model-side modules 0.26 has in an older version; lumi_dsv41 loads these
-  instead of 0.26's. Engine-side modules are never vendored: 0.26 keeps them, and
-  shims.py adds the few names upstream imports from them.
+- NEW: model-side modules 0.30 does not have;
+- SHADOW: model-side modules 0.30 has in an older version; lumi_dsv41 loads these
+  instead of 0.30's. Engine-side modules are never vendored: 0.30 keeps them, and
+  graft.py adds the few names upstream imports from them.
 """
 
 import pathlib
@@ -20,41 +22,32 @@ NEW = [
     "model_executor/kernels/attention/dsa/sparse_mqa_logits.py",
     "model_executor/layers/indexer_topk.py",
     "model_executor/layers/sparse_mqa_indexer.py",
-    "models/common/ops/__init__.py",
-    "models/common/ops/fused_qk_rmsnorm.py",
     "models/common/ops/sequence_parallel.py",
     "models/deepseek_v4/common/grouped_wo_a.py",
     "models/deepseek_v4/common/spec_decode.py",
     "v1/attention/backends/mla/sparse_indexer.py",
     "v1/attention/ops/metadata.py",
-    # import-time helpers of the vendored Triton kernels; inert under 0.26's runner
+    # import-time helpers of the vendored Triton kernels (warmup off: __init__.py)
     "model_executor/warmup/jit_warmup.py",
     "model_executor/warmup/jit_warmup_triton_helper.py",
     "transformers_utils/deepseek_v4_utils.py",
     "transformers_utils/configs/deepseek_v41.py",
-    "models/common/__init__.py",
-    "v1/kv_cache_layout.py",
     "config/engram.py",
 ]
-# Engine modules: never loaded from here; shims.py execs single definitions from them
-# (see GRAFTS there) inside 0.26's module of the same name.
+# Engine modules: never loaded from here; graft.py execs single definitions from them
+# (see GRAFTS there) inside the container's module of the same name.
 GRAFT = [
     "config/multimodal.py",
     "config/utils.py",
-    "distributed/device_communicators/shm_broadcast.py",
     "distributed/kv_transfer/kv_connector/utils.py",
-    "forward_context.py",
-    "model_executor/layers/fusion/quant_activation.py",
     "model_executor/layers/quantization/utils/fp8_utils.py",
     "model_executor/model_loader/weight_utils.py",
-    "platforms/rocm.py",
     "utils/cpu_resource_utils.py",
     "utils/deep_gemm.py",
     "v1/attention/backend.py",
     "v1/kv_cache_interface.py",
 ]
 SHADOW = [
-    "model_executor/kernels/mhc/torch.py",
     "model_executor/kernels/mhc/triton.py",
     "model_executor/layers/mhc.py",
     "model_executor/layers/sparse_attn_indexer.py",
@@ -63,7 +56,6 @@ SHADOW = [
     "models/deepseek_v4/common/ops/fused_compress_quant_cache.py",
     "models/deepseek_v4/common/ops/fused_indexer_q.py",
     "models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py",
-    "models/deepseek_v4/common/ops/save_partial_states.py",
     "models/deepseek_v4/compressor.py",
     "v1/attention/backends/mla/compressor_utils.py",
     "v1/attention/backends/mla/indexer.py",

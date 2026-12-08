@@ -1,116 +1,22 @@
-"""Functions the loader runs on 0.26 engine-side modules right after they execute.
+"""Functions the loader runs on modules right after they execute.
 
+HOOKS: the container's engine-side modules (LAIF 20261203, vLLM 0.30 = upstream 2026-09-21).
 Grafts of upstream helpers come from graft.py; the rest are hand-written where upstream's
-definition depends on engine features 0.26 lacks. Does not import vllm at the top.
+(2026-11-10, vendor/) definition depends on engine features 0.30 lacks. 0.30 has the
+upstream KV-cache model 0.26 lacked (per-state pages, KVCacheLayout, CircularBufferSpec and
+its manager, block_table_width, bind_kv_cache), so the 0.26 shims for those are gone.
+VENDORED_HOOKS: gfx90a fixes on vendored modules. Does not import vllm at the top.
 """
 
 from . import graft
 
 
-def _engram_dp(module) -> None:
-    """Upstream shards the Engram tables over DP replicas; we run without DP."""
-
-    def get_engram_dp_group():
-        return None
-
-    def get_engram_dp_size() -> int:
-        return 1
-
-    module.get_engram_dp_group = get_engram_dp_group
-    module.get_engram_dp_size = get_engram_dp_size
-
-
-def _kv_cache_interface(module) -> None:
-    """KVCacheLayout (vendored module, new since 0.26) and CircularBufferSpec.
-
-    The spec's allocation behaviour is registered with 0.26's KV-cache manager in
-    circular_buffer.register(), from the plugin's register().
-    """
-    from dataclasses import dataclass
-
-    from vllm.v1.kv_cache_layout import KVCacheLayout
-
-    module.KVCacheLayout = KVCacheLayout
-
-    @dataclass(frozen=True, kw_only=True)
-    class CircularBufferSpec(module.AttentionSpec):
-        """One block per request holding the raw keys of the token group still being
-        compressed; `block_size` is the ring capacity (upstream kv_cache_interface)."""
-
-        head_size_v: int = 0
-
-        @property
-        def real_page_size_bytes(self) -> int:
-            # Keys only (head_size_v=0); 0.26's AttentionSpec counts K and V.
-            from vllm.utils.torch_utils import get_dtype_size
-
-            return self.block_size * self.num_kv_heads * self.head_size * get_dtype_size(self.dtype)
-
-        @property
-        def block_table_token_alignment(self):
-            return None
-
-        def max_memory_usage_bytes(self, vllm_config) -> int:
-            return self.page_size_bytes
-
-        def max_num_blocks_per_req(self, vllm_config, max_len: int) -> int:
-            return 1
-
-        def is_uniform_with_collection(self, kv_cache_specs) -> bool:
-            return all(isinstance(s, CircularBufferSpec) for s in kv_cache_specs.values())
-
-        @property
-        def prefix_cacheable(self) -> bool:
-            return False
-
-        @property
-        def uses_slot_mapping(self) -> bool:
-            return False
-
-    # Specs are pickled between processes: make it resolvable by its public name.
-    CircularBufferSpec.__module__ = module.__name__
-    CircularBufferSpec.__qualname__ = "CircularBufferSpec"
-    module.CircularBufferSpec = CircularBufferSpec
-    graft.apply(module)
-    _spec_state_properties(module)
-
-
-def _spec_state_properties(module) -> None:
-    """Upstream's per-state view of a page (tokens_per_state, num_states,
-    state_content_size_bytes), in terms of 0.26's compress_ratio (see kv_specs.py)."""
-    from vllm.utils.torch_utils import get_dtype_size
-
-    def tokens_per_state(self):
-        return getattr(self, "compress_ratio", 1)
-
-    def num_states(self):
-        return self.block_size // tokens_per_state(self)
-
-    def state_content_size_bytes(self):
-        if (getattr(self, "cache_dtype_str", None) == "fp8_ds_mla"
-                and getattr(self, "model_version", None) == "deepseek_v4"):
-            from . import kv_specs
-
-            return kv_specs.FP8_DS_MLA_STATE_BYTES
-        head_size_v = getattr(self, "head_size_v", self.head_size)
-        if isinstance(self, (module.MLAAttentionSpec, module.SlidingWindowMLASpec)):
-            head_size_v = 0  # one latent vector per state, no separate V
-        return (self.head_size + head_size_v) * get_dtype_size(self.dtype)
-
-    base = module.KVCacheSpec
-    for name, fn in (("tokens_per_state", tokens_per_state), ("num_states", num_states),
-                     ("state_content_size_bytes", state_content_size_bytes)):
-        if not hasattr(base, name):
-            setattr(base, name, property(fn))
-
-
-# Config fields upstream added after 0.26, as class-level defaults: instances that lack
+# Config fields upstream added after 0.30, as class-level defaults: instances that lack
 # the field read these, and pickling to workers is unaffected. Values are upstream's
 # defaults, except where an upstream default enables a feature that needs engine support
-# 0.26 lacks (marked), or upstream resolves the value per platform (ROCm gfx90a here).
+# 0.30 lacks (marked), or upstream resolves the value per platform (ROCm gfx90a here).
 CONFIG_DEFAULTS = {
     "vllm.config.attention:AttentionConfig": {
-        "hisparse_config": None,
         "indexer_sparse_logits": False,  # upstream: resolved; True only on SM100 + DeepGEMM
         "indexer_logits_dtype": "float32",  # upstream: resolved; bf16 only with MX scales
         "sparse_mla_prefill_workspace_factor": None,
@@ -118,12 +24,7 @@ CONFIG_DEFAULTS = {
     },
     "vllm.config.cache:CacheConfig": {"swa_bounded_replay": False},  # upstream True: needs scheduler replay
     "vllm.config.compilation:CompilationConfig": {"cudagraph_decoder_replay": False},
-    "vllm.config.kernel:KernelConfig": {
-        "enable_jit_warmup": False,  # upstream True: 0.26's runner has no warmup registry
-        "monokernel": False,
-        "sparse_indexer_topk_backend": "auto",
-    },
-    "vllm.config.speculative:SpeculativeConfig": {"enable_adaptive_verification": False},
+    "vllm.config.kernel:KernelConfig": {"monokernel": False},
 }
 
 
@@ -146,8 +47,9 @@ def _config_defaults(module) -> None:
         def resolve_indexer_logits_dtype(self, default):
             return default if self.indexer_logits_dtype == "auto" else self.indexer_logits_dtype
 
-        cls.resolve_indexer_kv_dtype = resolve_indexer_kv_dtype
-        cls.resolve_indexer_logits_dtype = resolve_indexer_logits_dtype
+        for fn in (resolve_indexer_kv_dtype, resolve_indexer_logits_dtype):
+            if not hasattr(cls, fn.__name__):  # 0.30 has resolve_indexer_kv_dtype
+                setattr(cls, fn.__name__, fn)
     if module.__name__ == "vllm.config.parallel":
         cls = module.ParallelConfig
         if not hasattr(cls, "pcp_shard_decode_requests"):
@@ -252,18 +154,11 @@ def _mhc_triton(module) -> None:
 
 
 def _mhc_kernels(module) -> None:
-    """0.26's kernels/mhc package re-exports its own torch fallbacks; upstream's adds the
-    delayed pre (kernels/mhc/torch.py, vendored)."""
+    """kernels/mhc/torch.py has upstream's delayed pre (0.30's copy is upstream's code), but
+    the package's __init__ does not re-export it as upstream's does."""
     from vllm.model_executor.kernels.mhc.torch import mhc_pre_delayed_torch
 
     module.mhc_pre_delayed_torch = mhc_pre_delayed_torch
-
-
-def _fp8_utils(module) -> None:
-    """Upstream's get_fp8_block_weight_scale also recognises a Quark per-block scheme
-    0.26 does not have; block-FP8 layers otherwise keep `weight_scale_inv`."""
-    if not hasattr(module, "get_fp8_block_weight_scale"):
-        module.get_fp8_block_weight_scale = lambda layer: getattr(layer, "weight_scale_inv", None)
 
 
 def _multi_stream_utils(module) -> None:
@@ -276,42 +171,6 @@ def _multi_stream_utils(module) -> None:
         return stock(*args, **kwargs)
 
     module.execute_in_parallel = execute_in_parallel
-
-
-def _group_rings(module) -> None:
-    """0.26's DeepSeek-V4 grouping (group_and_unify_kv_cache_specs) knows only the MLA
-    and sliding-window MLA specs and drops anything else; V4.1's compressor keeps its open
-    token group in a CircularBufferSpec ring. Give the rings their own uniform group(s)."""
-    from collections import defaultdict
-
-    from vllm.v1.kv_cache_interface import CircularBufferSpec, UniformTypeKVCacheSpecs
-
-    stock = module.group_and_unify_kv_cache_specs
-
-    def group_and_unify_kv_cache_specs(kv_cache_spec):
-        rings = {n: s for n, s in kv_cache_spec.items() if isinstance(s, CircularBufferSpec)}
-        groups = stock({n: s for n, s in kv_cache_spec.items() if n not in rings})
-        if groups is None or not rings:
-            return groups
-        by_size = defaultdict(dict)
-        for name, spec in rings.items():
-            by_size[spec.block_size][name] = spec
-        for specs in by_size.values():
-            uniform = UniformTypeKVCacheSpecs.from_specs(specs)
-            assert uniform is not None
-            groups.append(uniform)
-        return groups
-
-    module.group_and_unify_kv_cache_specs = group_and_unify_kv_cache_specs
-    # The packer pads every non-MLA group to the MLA layer-tuple page sizes and splits it
-    # into tuples; nothing in it depends on the group being sliding-window MLA except
-    # one assertion. Let the ring groups through it.
-    _source_patch(
-        module, "_get_kv_cache_groups_uniform_groups",
-        "isinstance(spec, SlidingWindowMLASpec)",
-        "isinstance(spec, (SlidingWindowMLASpec, CircularBufferSpec))",
-        extra_globals={"CircularBufferSpec": CircularBufferSpec},
-    )
 
 
 def _source_patch(module, name, old, new, extra_globals=None) -> None:
@@ -360,140 +219,25 @@ def _debug_kv_groups(module) -> None:
     module.get_kv_cache_groups = get_kv_cache_groups
 
 
-def _metadata_builders(module) -> None:
-    """Upstream's AttentionGroup passes block_table_width to builders that declare
-    requires_block_table_width (V4.1's indexer). Pass the width of the block table 0.26's
-    Model Runner V2 actually builds for a full-attention group, cdiv(max_model_len,
-    block_size) per KV block, since the builder copies rows of it into its buffer."""
-    from vllm.utils.math_utils import cdiv
-
-    cls = module.AttentionGroup
-
-    def create_metadata_builders(self, vllm_config, device, kernel_block_size=None,
-                                 num_metadata_builders: int = 1):
-        spec = self.kv_cache_spec
-        spec_builder = (spec.copy_with_new_block_size(kernel_block_size)
-                        if kernel_block_size is not None else spec)
-        builder_cls = self.backend.get_builder_cls()
-        kwargs = {}
-        if getattr(builder_cls, "requires_block_table_width", False):
-            width = cdiv(vllm_config.model_config.max_model_len, spec.block_size)
-            if kernel_block_size is not None:
-                width *= spec.block_size // kernel_block_size
-            kwargs["block_table_width"] = width
-        self.metadata_builders = [
-            builder_cls(spec_builder, self.layer_names, vllm_config, device, **kwargs)
-            for _ in range(num_metadata_builders)
-        ]
-
-    cls.create_metadata_builders = create_metadata_builders
-    # Upstream layers unpack their page view in bind_kv_cache() (e.g. [B, H=1, N, C] ->
-    # [B, N, C]); 0.26 assigns layer.kv_cache directly. Call the method when present.
-    module._lumi_bind_layer = lambda layer, kv_cache: (
-        layer.bind_kv_cache(kv_cache) if hasattr(layer, "bind_kv_cache")
-        else setattr(layer, "kv_cache", kv_cache))
-    _source_patch(module, "bind_kv_cache",
-                  "forward_context[layer_name].kv_cache = kv_cache",
-                  "_lumi_bind_layer(forward_context[layer_name], kv_cache)")
-
-
-def _kv_cache_shapes(module) -> None:
-    """Upstream backends no longer implement get_kv_cache_shape: the worker derives a
-    [blocks, head slots, states, state content] page from the spec. 0.26's reshape asks
-    the backend; fall back to upstream's layout when the backend does not answer. Here
-    block_size is already the kernel block in states (storage_block_size)."""
-    from vllm.utils.torch_utils import get_dtype_size
-
-    def _lumi_kv_cache_shape(backend, spec, num_blocks, block_size, num_kv_heads,
-                             head_size, cache_dtype_str="auto"):
-        try:
-            return backend.get_kv_cache_shape(num_blocks, block_size, num_kv_heads,
-                                              head_size, cache_dtype_str=cache_dtype_str)
-        except NotImplementedError:
-            content = spec.state_content_size_bytes
-            dtype_size = get_dtype_size(spec.dtype)
-            assert content % dtype_size == 0, (spec, content)
-            return (num_blocks, num_kv_heads, block_size, content // dtype_size)
-
-    module._lumi_kv_cache_shape = _lumi_kv_cache_shape
-    _source_patch(module, "_reshape_kv_cache",
-                  "kv_cache_shape = group.backend.get_kv_cache_shape(",
-                  "kv_cache_shape = _lumi_kv_cache_shape(group.backend, kv_cache_spec, ")
-
-
-def _backend_block_dim(module) -> None:
-    """Upstream backends define no get_kv_cache_shape; their [B, H, N, C] pages have the
-    block index first (see _kv_cache_shapes)."""
-    cls = module.AttentionBackend
-    stock = cls.get_kv_cache_block_dim.__func__
-
-    def get_kv_cache_block_dim(cls, *args, **kwargs) -> int:
-        try:
-            return stock(cls, *args, **kwargs)
-        except NotImplementedError:
-            return 0
-
-    cls.get_kv_cache_block_dim = classmethod(get_kv_cache_block_dim)
-
-
-def _debug_kv_views(module) -> None:
-    """DSV41_DEBUG_KV=1: log the shape/stride/dtype of every KV view 0.26 builds."""
-    import os
-
-    if os.environ.get("DSV41_DEBUG_KV") != "1":
-        return
-    stock = module._reshape_kv_cache
-
-    def _reshape_kv_cache(*args, **kwargs):
-        caches = stock(*args, **kwargs)
-        for name, t in caches.items():
-            if hasattr(t, "shape"):
-                print(f"[DSV41_DEBUG_KV] view {name}: {tuple(t.shape)} {tuple(t.stride())} "
-                      f"{t.dtype}", flush=True)
-        return caches
-
-    module._reshape_kv_cache = _reshape_kv_cache
-
-
-def _dspark_confidence_head(module) -> None:
-    """Upstream's V4.1 drafter imports DSparkConfidenceHead from qwen3_dspark; 0.26 has
-    only DSparkMarkovHead (same signature as upstream's). The head serves adaptive
-    verification, which 0.26's DSpark speculator does not do, so lumi_dsv41/dspark.py
-    turns it off; this stand-in satisfies the import and refuses to be built."""
-    if hasattr(module, "DSparkConfidenceHead"):
-        return
-
-    class DSparkConfidenceHead:
-        def __init__(self, *args, **kwargs):
-            raise NotImplementedError("DSpark confidence head: not on vLLM 0.26")
-
-    module.DSparkConfidenceHead = DSparkConfidenceHead
-
-
 def _config_replace(module) -> None:
     """vllm.config.utils.replace rebuilds a config from its instance __dict__ and raises
     for any key that is not a dataclass field. The plugin stores upstream-only settings as
-    plain attributes on 0.26's AttentionConfig (indexer_kv_dtype,
-    sparse_mla_prefill_workspace_factor; __init__.py verify_and_update_config), so the
+    plain attributes on the container's AttentionConfig
+    (sparse_mla_prefill_workspace_factor; __init__.py verify_and_update_config), so the
     DSpark loader's replace(attention_config, ...) failed (job 23861137). Skip non-fields
     when rebuilding, then carry them over to the new instance."""
     import dataclasses
-
-    # Fields the plugin sets to values 0.26's type does not admit (validated again on
-    # rebuild): indexer_kv_dtype "auto" (0.26's Literal lacks it).
-    outside_type = {"indexer_kv_dtype": "auto"}
 
     def replace(dataclass_instance, /, **kwargs):
         cls = type(dataclass_instance)
         names = {f.name for f in dataclasses.fields(cls)}
         current = dataclass_instance.__dict__
-        carry = {k: v for k, v in current.items() if k not in kwargs and (
-            k not in names or outside_type.get(k, object()) == v)}
+        carry = {k: v for k, v in current.items() if k not in kwargs and k not in names}
         init = {k: v for k, v in current.items()
                 if k in names and k not in carry and module.is_init_field(cls, k)}
         init.update(kwargs)
         new = cls(**init)
-        for k, v in carry.items():  # upstream-only attributes and values the plugin set
+        for k, v in carry.items():  # upstream-only attributes the plugin set
             object.__setattr__(new, k, v)
         return new
 
@@ -539,8 +283,10 @@ def _gc_control(module) -> None:
         runner = module.GPUModelRunner
         stock = runner.capture_model
 
-        def capture_model(self):
-            out = stock(self)
+        def capture_model(self, *args, **kwargs):
+            out = stock(self, *args, **kwargs)
+            if kwargs.get("profile_only"):
+                return out
             gc.collect()
             gc.freeze()
             print(f"[DSV41_GC] pid {os.getpid()} froze {gc.get_freeze_count()} objects "
@@ -652,30 +398,23 @@ def _expert_placement(module) -> None:
 
 
 HOOKS = {name: [graft.apply] for name in graft.GRAFTS}
-HOOKS["vllm.config.utils"].append(_config_replace)
-HOOKS["vllm.model_executor.models.qwen3_dspark"] = [_dspark_confidence_head]
-HOOKS["vllm.v1.attention.backend"].append(_backend_block_dim)
-HOOKS["vllm.v1.worker.gpu.attn_utils"] = [_kv_cache_shapes, _debug_kv_views]
-HOOKS["vllm.v1.worker.utils"] = [_metadata_builders]
+HOOKS.setdefault("vllm.config.utils", []).append(_config_replace)
 HOOKS.setdefault("vllm.v1.worker.gpu.model_runner", []).append(_gc_control)
 HOOKS.setdefault("vllm.model_executor.layers.fused_moe.routed_experts", []).extend(
     [_expert_counts, _expert_placement])
-HOOKS["vllm.v1.core.kv_cache_utils"] = [_group_rings, _debug_kv_groups]
+HOOKS.setdefault("vllm.v1.core.kv_cache_utils", []).append(_debug_kv_groups)
 HOOKS["vllm.utils.multi_stream_utils"] = [_multi_stream_utils]
-HOOKS["vllm.model_executor.layers.quantization.utils.fp8_utils"] = [_fp8_utils]
 HOOKS["vllm.model_executor.kernels.mhc"] = [_mhc_kernels]
 HOOKS["vllm._aiter_ops"] = [_aiter_ops]
-HOOKS["vllm.platforms.rocm"].append(_rocm_platform)
+HOOKS.setdefault("vllm.platforms.rocm", []).append(_rocm_platform)
 HOOKS["vllm.envs"] = [_envs]
 for _target in CONFIG_DEFAULTS:
     HOOKS.setdefault(_target.split(":")[0], []).append(_config_defaults)
 HOOKS.setdefault("vllm.config.parallel", []).append(_config_defaults)
-HOOKS["vllm.distributed.parallel_state"] = [_engram_dp]
-HOOKS["vllm.distributed"] = [_engram_dp]
-HOOKS["vllm.v1.kv_cache_interface"] = [_kv_cache_interface]
 
 def _indexer_graph_pad(module) -> None:
-    """Under PIECEWISE graphs 0.26's Model Runner V2 pads the token count to the graph
+    """(0.26; kept on 0.30, a no-op where requests are padded too.) Under PIECEWISE graphs
+    0.26's Model Runner V2 pads the token count to the graph
     size but not the request count (upstream pads requests too). The decode indexer then
     unpacks top-k rows for the real requests only (15) and stores them into the padded
     token slice (16): shape error, engine dead (job 23666313). Store the real rows and
@@ -782,7 +521,8 @@ SERVING_LIMITS: tuple[int, int] | None = None
 
 def _decode_rows_bound(module) -> None:
     """Upstream bounds the decode-logits workspace rows by max_num_seqs through
-    get_current_vllm_config(), which under 0.26 does not return the serving config in the
+    get_current_vllm_config(), which under 0.26 (0.30: unchecked) does not return the serving
+    config in the
     profiling forward: the bound falls back to max_num_batched_tokens and gfx90a's
     [heads, rows, max_model_len] fp32 reservation becomes 32 GiB (8192 rows, 32k context)
     instead of 128 MiB. Use the limits captured when the model was built."""
@@ -1032,8 +772,10 @@ def _indexer_gate(module) -> None:
 
 
 def _v41_attention(module) -> None:
-    """V4.1's query skips V4's per-head norm; 0.26's fused kernel always applies it.
-    Route the call to ops.py (KV side still on 0.26's kernel; query in PyTorch)."""
+    """V4.1's query skips V4's per-head norm. 0.26's fused kernel always applied it; 0.30's
+    takes apply_q_norm and kv_mxfp8 (11 arguments) but not upstream's apply_q_rope and
+    is_q_interleaved (13). Route the call to ops.py (KV side on the container's kernel;
+    query in one Triton launch)."""
     from . import ops
 
     _source_patch(
@@ -1046,7 +788,8 @@ def _v41_attention(module) -> None:
 
 def _v41_dspark(module) -> None:
     """The DSpark drafter writes its context KV through the same fused op with upstream's
-    11 arguments; 0.26's takes 9 (job 23861880). Route it to ops.py as the attention."""
+    13 arguments; 0.26's took 9 (job 23861880), 0.30's takes 11. Route it to ops.py as the
+    attention."""
     from . import ops
 
     _source_patch(

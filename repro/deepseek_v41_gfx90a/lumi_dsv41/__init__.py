@@ -1,14 +1,19 @@
-"""vLLM 0.26 plugin: upstream DeepSeek-V4.1 (AMD path, language model only) on LUMI-G.
+"""vLLM plugin: upstream DeepSeek-V4.1 (AMD path, language model only) on LUMI-G, for LAIF
+20261203's vLLM 0.30.
+
+0.30 ships a DeepSeek-V4.1 of its own, upstream's of 2026-09-21; this plugin serves
+upstream's of 2026-11-10 (vendor/, 65711a1) with the gfx90a fixes, and register()
+overrides 0.30's registrations with it.
 
 Loaded by vLLM's `vllm.general_plugins` entry point (../lumi_dsv41-0.1.dist-info) in
 every vLLM process. ../sitecustomize.py installs the module loader (loader.py) at
-interpreter start; register() adds the engine shims and the model, config and
-quantization registrations. Put the parent directory on PYTHONPATH.
+interpreter start; register() adds the model, config and quantization registrations.
+Put the parent directory on PYTHONPATH.
 """
 
 ARCH = "DeepseekV41ForCausalLM"
 MODEL = "lumi_dsv41.model:DeepseekV41ForCausalLM"
-DSPARK_ARCH = "DSparkDraftModel"
+DSPARK_ARCH = "DSparkV41DraftModel"
 DSPARK_MODEL = "lumi_dsv41.dspark:DSparkDeepseekV41ForCausalLM"
 
 
@@ -22,12 +27,13 @@ def register() -> None:
     from vllm.model_executor.models import config as model_configs
     from vllm.transformers_utils import config as hf_configs
 
+    # 0.30 registers the same names for its own (older) V4.1: always override them. The
+    # config module path is 0.30's too; the loader serves the vendored file there.
     configs._CLASS_TO_MODULE["DeepseekV41Config"] = "vllm.transformers_utils.configs.deepseek_v41"
     hf_configs._CONFIG_REGISTRY["deepseek_v41"] = "DeepseekV41Config"
-    if ARCH not in ModelRegistry.get_supported_archs():
-        ModelRegistry.register_model(ARCH, MODEL)
-    # 0.26 names a DeepSeek target's in-checkpoint DSpark drafter "DSparkDraftModel"
-    # (config/speculative.py); this plugin only loads for V4.1, so point it at V4.1's.
+    ModelRegistry.register_model(ARCH, MODEL)
+    # 0.30 names a V4.1 target's in-checkpoint DSpark drafter "DSparkV41DraftModel"
+    # (config/speculative.py; V4's stays "DSparkDraftModel").
     ModelRegistry.register_model(DSPARK_ARCH, DSPARK_MODEL)
     model_configs.MODELS_CONFIG_MAP[ARCH] = _config_class(model_configs)
     from . import quant  # noqa: F401 - registers the deepseek_v41_fp8 method
@@ -77,7 +83,7 @@ def _config_class(model_configs):
         @staticmethod
         def verify_and_update_model_config(model_config) -> None:
             # Upstream routes "fp8" to deepseek_v41.quant_config for this model type;
-            # 0.26 only knows V4's, so V4.1's gets its own method name (quant.py).
+            # 0.30 routes it to V4's, so V4.1's gets its own method name (quant.py).
             for hf in (model_config.hf_config, model_config.hf_text_config):
                 # Language model only: no vision tower, so no image-sentinel routing.
                 hf.vision_n_layers = 0
@@ -87,10 +93,7 @@ def _config_class(model_configs):
 
         @staticmethod
         def verify_and_update_config(vllm_config) -> None:
-            # Upstream's default "auto" lets the indexer pick its cache format (fp8);
-            # 0.26 defaults to "bf16". (0.26 types the field without "auto".)
             attention = vllm_config.attention_config
-            object.__setattr__(attention, "indexer_kv_dtype", "auto")
             # Upstream resolves this in VllmConfig.__post_init__ (factor * max_model_len
             # sizes the sparse-MLA prefill workspace).
             if getattr(attention, "sparse_mla_prefill_workspace_factor", None) is None:
@@ -99,7 +102,7 @@ def _config_class(model_configs):
             spec = vllm_config.speculative_config
             if spec is not None and spec.method != "dspark":
                 raise NotImplementedError(
-                    f"DeepSeek-V4.1 on vLLM 0.26: speculative method {spec.method!r}; "
+                    f"DeepSeek-V4.1 (lumi_dsv41): speculative method {spec.method!r}; "
                     "only its DSpark drafter (method dspark) is ported")
             import os
 
@@ -108,16 +111,24 @@ def _config_class(model_configs):
                     raise NotImplementedError(
                         "DeepSeek-V4.1: DSV41_PREFIX_CACHING=0 but prefix caching is on; "
                         "pass --no-enable-prefix-caching")
-                # Without replay (see circular_buffer.py). V4.1's 43 sliding-window layers
-                # in 15 groups of 32-token blocks make dense retention hash and queue every
-                # sliding-window block: a cached prefix is evicted after 200-400k tokens of
-                # other prefill, not the pool's 2.24M (README, agentic load). Keep their
-                # tails once per 4096 tokens and at each prompt's end. Set here, in the API
-                # process before the engine core starts, so a plain `vllm serve` gets it;
-                # DSV41_RETENTION=dense keeps 0.26's default, or set the variable yourself.
+                # Without replay (CONFIG_DEFAULTS swa_bounded_replay=False). V4.1's 43
+                # sliding-window layers in 15 groups of 32-token blocks make dense retention
+                # hash and queue every sliding-window block: a cached prefix is evicted after
+                # 200-400k tokens of other prefill, not the pool's 2.24M (README, agentic
+                # load). Keep their tails once per 4096 tokens and at each prompt's end
+                # (validated on 0.26 through its env variable). 0.30 has this as
+                # --prefix-cache-retention-interval, default 0 (semantic checkpoints only,
+                # not measured here); an explicit non-zero value wins.
+                # DSV41_RETENTION=dense: dense retention (None); =0: 0.30's default.
+                cache = vllm_config.cache_config
                 retention = os.environ.get("DSV41_RETENTION", "4096")
-                if retention != "dense":
-                    os.environ.setdefault("VLLM_PREFIX_CACHE_RETENTION_INTERVAL", retention)
+                if cache.prefix_cache_retention_interval == 0:
+                    cache.prefix_cache_retention_interval = (
+                        None if retention == "dense" else int(retention))
+            # 0.30's runner warms up registered Triton kernels at start-up (upstream
+            # default True); the vendored kernels register gfx950/SM100-only ones too, and
+            # the validated configuration ran without warm-up (0.26 had no registry).
+            vllm_config.kernel_config.enable_jit_warmup = False
             if not vllm_config.use_v2_model_runner:
                 # Engram reads each request's previous tokens from the model state,
                 # which only Model Runner V2 calls.

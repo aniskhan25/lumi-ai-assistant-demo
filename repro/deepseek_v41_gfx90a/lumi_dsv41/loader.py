@@ -1,16 +1,19 @@
-"""Serve the vendored upstream modules (../vendor/vllm) in place of, or next to, vLLM 0.26's.
+"""Serve the vendored upstream modules (../vendor/vllm) in place of, or next to, the container's vLLM (LAIF 20261203: 0.30).
 
 Installed at interpreter start by ../sitecustomize.py, before anything imports vllm, so
 every process (API server, engine core, workers, spawned helpers) sees the same modules.
 It does not import vllm itself.
 
-- A `vllm.*` module with a file under vendor/vllm is loaded from there. If 0.26 has the
-  same module (a "shadow"), names that only 0.26's version defines stay reachable through
-  a module `__getattr__` that loads 0.26's copy on first use, under a private name. That
-  keeps 0.26 importers working where upstream moved helpers (e.g. the context-parallel
-  ones in v1/attention/ops/common.py) without executing 0.26's copy otherwise.
-- A module in hooks.HOOKS is 0.26's, with functions run on it right after it executes:
+- A `vllm.*` module with a file under vendor/vllm is loaded from there. If the container has the
+  same module (a "shadow"), names that only its version defines stay reachable through
+  a module `__getattr__` that loads the container's copy on first use, under a private name. That
+  keeps the container's importers working where upstream moved helpers (e.g. the context-parallel
+  ones in v1/attention/ops/common.py) without executing the container's copy otherwise.
+- A module in hooks.HOOKS is the container's, with functions run on it right after it executes:
   grafts of upstream helpers (graft.py) and a few hand-written additions (hooks.py).
+- The packages in EXCLUSIVE are served from vendor/ only: no fallback to the container's
+  copy, whose files are an older upstream (vLLM 0.30 ships DeepSeek-V4.1 from 2026-09;
+  vendor/ is 2026-11). A module of theirs that vendor/ lacks (nvidia/) does not import.
 - A module in STUBS is an empty placeholder: upstream imports it on NVIDIA, CPU, vision
   or optional paths only. Any name from it is a class that raises when used.
 """
@@ -28,6 +31,8 @@ VENDOR = ROOT / "vendor"
 # searched before vendor/.
 OVERRIDES = pathlib.Path(__file__).resolve().parent / "overrides"
 PRIVATE = "_lumi_dsv41_v026."
+
+EXCLUSIVE = ("vllm.models.deepseek_v41",)
 
 STUBS = frozenset({
     "vllm._cpu_ops",
@@ -51,7 +56,7 @@ class _Unported:
     _where = "?"
 
     def __init__(self, *args, **kwargs):
-        raise NotImplementedError(f"{self._where} is not ported to LAIF's vLLM 0.26 (lumi_dsv41)")
+        raise NotImplementedError(f"{self._where} is not ported to LAIF's vLLM (lumi_dsv41)")
 
     def __class_getitem__(cls, item):
         return cls
@@ -82,7 +87,7 @@ class _StubLoader(importlib.abc.Loader):
 
 
 class _ShadowLoader(importlib.machinery.SourceFileLoader):
-    """Upstream source; 0.26-only names fall back to 0.26's copy, loaded lazily."""
+    """Upstream source; container-only names fall back to the container's copy, loaded lazily."""
 
     def __init__(self, fullname, path, old_origin):
         super().__init__(fullname, path)
@@ -91,7 +96,7 @@ class _ShadowLoader(importlib.machinery.SourceFileLoader):
     def exec_module(self, module):
         super().exec_module(module)
         if "MLAAttentionSpec" in module.__dict__ or "SlidingWindowMLASpec" in module.__dict__:
-            from . import kv_specs  # upstream spec arguments -> 0.26 specs
+            from . import kv_specs  # upstream spec arguments -> container specs
 
             kv_specs.install_in(module)
         from . import hooks
@@ -127,7 +132,7 @@ def _load_old(fullname: str, origin: str) -> types.ModuleType:
     if private not in sys.modules:
         spec = importlib.util.spec_from_file_location(private, origin)
         old = importlib.util.module_from_spec(spec)
-        # Relative imports inside 0.26's copy resolve against the real package.
+        # Relative imports inside the container's copy resolve against the real package.
         old.__package__ = fullname.rpartition(".")[0]
         sys.modules[private] = old
         spec.loader.exec_module(old)
@@ -139,7 +144,9 @@ class VendorFinder(importlib.abc.MetaPathFinder):
         self._old_root = None
 
     def _old_path(self, fullname: str) -> str | None:
-        """Where vLLM 0.26 has this module, without importing it."""
+        """Where the container's vLLM has this module, without importing it."""
+        if any(fullname == p or fullname.startswith(p + ".") for p in EXCLUSIVE):
+            return None
         if self._old_root is None:
             spec = importlib.machinery.PathFinder.find_spec("vllm")
             self._old_root = pathlib.Path(spec.origin).parent if spec else pathlib.Path("/nonexistent")
@@ -167,7 +174,8 @@ class VendorFinder(importlib.abc.MetaPathFinder):
         elif override.with_suffix(".py").exists():
             single = override.with_suffix(".py")
         if init.exists():
-            # New packages only (vendor never carries a 0.26 package's __init__).
+            # The container's package joins the search path (except EXCLUSIVE ones), so
+            # submodules vendor/ does not carry still import from the container.
             locations = [str(base)]
             old = self._old_path(fullname)
             if old and old.endswith("__init__.py"):
