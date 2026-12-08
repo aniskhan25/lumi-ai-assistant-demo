@@ -18,7 +18,7 @@
 # EAGER=1 (default): no CUDA graphs; EAGER=0 CG_SIZES=1,2,4: graph sizes; CG_MODE=NONE: torch.compile without graphs. EP=0: TP-only MoE. KV=auto|fp8: latent cache dtype. PROBE=1: smoke, GSM8K
 # (PROBE_GSM8K_N, default 200; PROBE_GSM8K_TOKENS, default 4096: the model reasons by
 # default), needles. DIAG=1: decode vs prefill. LONG=1: needles at
-# 16k / 31k. BENCH=1: decode sweep at 1 / 32 / 64 users (see below). STACKS=1: Python stacks of all processes at the first engine stall. HOLD=1: keep serving after the checks until the walltime. Extra vllm serve
+# 16k / 31k. BENCH=1: decode sweep at 1 / 32 / 64 users (see below). STACKS=1: Python stacks of all processes at the first engine stall. HOLD=1: keep serving after the checks until the walltime. PROFILE=1: see below. Extra vllm serve
 # arguments: EXTRA="...". UTIL (default 0.90 with graphs, which the profile counts,
 # 0.85 eager or with DIAG=1): prompt_logprobs over the 204 800-token vocabulary needs
 # ~6 GiB the profile run does not see; eager at 0.90 runs out of memory on them.
@@ -52,6 +52,9 @@ else
   # output thread waits on the step's event (rocgdb, job 24286890). ASYNC=1 to retry.
   [ "${ASYNC:-0}" = 1 ] || ARGS+=(--no-async-scheduling)
 fi
+# PROFILE=1: torch profiler (after the other checks) over 64-token decodes at PROF_CONC
+# users (default "1 32"); traces and per-rank kernel tables to ${LOG}/prof/c<N>.
+[ "${PROFILE:-0}" = 1 ] && ARGS+=(--profiler-config "{\"profiler\":\"torch\",\"torch_profiler_dir\":\"${LOG}/prof\",\"torch_profiler_with_stack\":false,\"ignore_frontend\":true,\"delay_iterations\":4}")
 # shellcheck disable=SC2206
 ARGS+=(${EXTRA:-})
 
@@ -169,6 +172,24 @@ if [ "${BENCH:-0}" = 1 ]; then
       echo "=== bench c=${c} n=${n} in:out=${w} ==="
       bench "${c}" "${n}" "${w%%:*}" "${w##*:}" "serve_c${c}_i${w%%:*}_o${w##*:}"
     done
+  done
+fi
+if [ "${PROFILE:-0}" = 1 ]; then
+  decode() {  # n concurrent 64-token decodes
+    for _ in $(seq "$1"); do
+      curl -s -m 600 "${URL}/v1/chat/completions" -H "Content-Type: application/json" -d \
+        '{"model":"ml4","messages":[{"role":"user","content":"Tell a long story about the sea."}],"max_tokens":64,"ignore_eos":true}' \
+        > /dev/null &
+    done; wait
+  }
+  decode 4  # warm
+  for c in ${PROF_CONC:-1 32}; do
+    curl -s -X POST "${URL}/start_profile" || STATUS=1
+    decode "${c}"
+    curl -s -X POST "${URL}/stop_profile" || STATUS=1
+    sleep 60  # traces are written after stop
+    mkdir -p "${LOG}/prof/c${c}"; find "${LOG}/prof" -maxdepth 1 -type f -exec mv {} "${LOG}/prof/c${c}/" \;
+    echo "PROFILE c=${c}: $(ls "${LOG}/prof/c${c}" | wc -l) files"
   done
 fi
 echo "CHECKS STATUS=${STATUS} (results in ${LOG})"
