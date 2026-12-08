@@ -38,18 +38,6 @@ def _quark_fp8_block(module) -> None:
     fp8_block.install(module)
 
 
-def _fused_moe_factory(module) -> None:
-    """Upstream builds MoE layers through FusedMoEFactory(**kw); its arguments for Mistral
-    Large 4 (gate, shared_experts, router_logits_dtype, ...) are all 0.26 FusedMoE's."""
-    if "FusedMoEFactory" in module.__dict__:
-        return
-
-    def FusedMoEFactory(**kwargs):  # noqa: N802 - upstream's name
-        return module.FusedMoE(**kwargs)
-
-    module.FusedMoEFactory = FusedMoEFactory
-
-
 def _indexer_reserve(module) -> None:
     """The indexer's profile run reserves its decode-logits workspace. Off gfx942/950 it
     sizes it for the per-head torch fallback, [heads, tokens, max_model_len] fp32: 16 GiB
@@ -265,8 +253,7 @@ def _prompt_logprobs_slices(module) -> None:
 
 
 HOOKS = {name: [graft.apply] for name in graft.GRAFTS}
-HOOKS["vllm.v1.kv_cache_interface"].append(_kv_layer_config)
-HOOKS.setdefault("vllm.model_executor.layers.fused_moe", []).append(_fused_moe_factory)
+HOOKS.setdefault("vllm.v1.kv_cache_interface", []).append(_kv_layer_config)
 HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
     [_indexer_reserve, _indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)

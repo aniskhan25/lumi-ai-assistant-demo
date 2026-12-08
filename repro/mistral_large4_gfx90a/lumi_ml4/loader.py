@@ -29,11 +29,6 @@ OVERRIDES = pathlib.Path(__file__).resolve().parent / "overrides"
 PRIVATE = "_lumi_ml4_v026."
 
 STUBS = frozenset({
-    # HiSparse (host-offloaded sparse KV): imported by index_group, never enabled here.
-    "vllm.v1.hisparse",
-    "vllm.v1.hisparse.runtime",
-    "vllm.v1.hisparse.backend",
-    "vllm.v1.hisparse.types",
     # gfx950 monokernel decode (--additional-config decode_backend=latency_specialized).
     "vllm.models.mistral.mistral_large4.amd.specialized_decode.runtime",
     "vllm.models.mistral.mistral_large4.amd.specialized_decode.runtime.decode",
@@ -46,7 +41,7 @@ class _Unported:
     _where = "?"
 
     def __init__(self, *args, **kwargs):
-        raise NotImplementedError(f"{self._where} is not ported to LAIF's vLLM 0.26 (lumi_ml4)")
+        raise NotImplementedError(f"{self._where} is not ported to LAIF's vLLM (lumi_ml4)")
 
     def __class_getitem__(cls, item):
         return cls

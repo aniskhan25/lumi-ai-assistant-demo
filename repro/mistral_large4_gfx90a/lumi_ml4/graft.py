@@ -17,12 +17,10 @@ import pathlib
 GRAFT_ROOT = pathlib.Path(__file__).resolve().parent / "vendor" / "graft" / "vllm"
 
 GRAFTS = {
-    "vllm.forward_context": ["in_piecewise_cudagraph"],
     "vllm.utils.deep_gemm": ["mqa_logits_use_mx_scales"],
     "vllm.v1.attention.backend": ["max_decode_query_len"],
     "vllm.v1.attention.ops.common": ["pack_ue8m0_x4"],
     "vllm.v1.attention.ops.rocm_aiter_mla_sparse": ["indexer_k_cache_is_shuffled"],
-    "vllm.v1.kv_cache_interface": ["SparseCacheRole"],
 }
 
 _trees: dict[pathlib.Path, ast.Module] = {}
