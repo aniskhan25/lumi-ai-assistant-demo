@@ -347,6 +347,25 @@ attention, ~220 µs after the MoE, where the expert ranks still take ~200 µs ag
 at HBM speed) and ~27 ms of compute. At 32 users ~21 ms of the 118 ms step is the host
 gap between steps (async scheduling off). Kept as an option; frees the host.
 
+### Async scheduling with full graphs (job 24311227): still hangs; parked
+
+`ASYNC=1 CG_MODE=FULL_AND_PIECEWISE` stalled ~10 min into GSM8K (smoke passed). This time
+no GCD runs a kernel (rocgdb: no active dispatches): on all 16 the main HSA queue holds
+3 896–4 368 packets (about one decode graph) behind its head, and a second queue 3–4.
+That fits a barrier waiting on a signal that never fires, e.g. the host-function node
+RCCL adds to a captured inter-node collective to post its proxy work; the earlier
+PIECEWISE hang (all GCDs inside an all-reduce) would be the same stall seen one step
+later. Not confirmed: no thread is blocked on a lock, and the Python stack dumps were
+empty.
+
+`tools/graph_allreduce_check.py ASYNC_COPY=1` does not reproduce it on 2 nodes: graphs
+of 146 all-reduces at random sizes 1–64, the next step launched before the previous
+step's output is copied by a thread that blocks in `Event.synchronize`, inputs copied
+non-blocking from pinned memory: 20 000 and 30 000 steps clean (jobs 24312240, 24312345).
+It also gives the inherent cost: 146 inter-node all-reduces in a graph take 12.7 ms at one
+token (87 µs each). The trigger needs something only the server does. Async scheduling
+stays off; its cost is the ~21 ms host gap a step at 32+ users.
+
 ## Verdict
 
 Go. The port is about as large as V4.1's, but a different kind of work:
