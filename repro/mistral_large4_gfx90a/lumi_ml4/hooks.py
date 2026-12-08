@@ -53,7 +53,8 @@ def _indexer_reserve(module) -> None:
 
 
 def _indexer_op(module) -> None:
-    """Register 0.26's ROCm sparse indexer op without aiter. Every step in it has a
+    """Register the ROCm sparse indexer op without aiter. vLLM 0.30 does that itself only
+    on gfx11 / gfx950 (_aiter_ops.register_ops_once), but every step in the op has a
     non-aiter path: Triton cache insert and gather, the compiled top-k, and the MQA logits,
     whose torch fallbacks _indexer_logits replaces with Triton (V4.1's INDEXER_GATE
     finding, lumi_dsv41/hooks.py)."""
@@ -72,7 +73,7 @@ def _indexer_op(module) -> None:
     direct_register_custom_op(
         op_name="rocm_aiter_sparse_attn_indexer",
         op_func=module.rocm_aiter_sparse_attn_indexer,
-        mutates_args=["topk_indices_buffer"],
+        mutates_args=["topk_indices_buffer", "candidate_blocks"],
         fake_impl=module.rocm_aiter_sparse_attn_indexer_fake,
         dispatch_key=current_platform.dispatch_key,
     )
@@ -104,36 +105,11 @@ def _indexer_logits(module) -> None:
 
 
 def _indexer_gate(module) -> None:
-    """0.26's SparseAttnIndexer.forward_hip runs the ROCm op only with aiter and raises
-    otherwise; on gfx90a make the same call (op registered by _indexer_op). Also accept
-    upstream's skip_topk_buffer_clear (only set with the fused K-cache writer, which
-    lumi_ml4 keeps off)."""
-    import torch
-
-    cls = module.SparseAttnIndexer
-    stock_init, stock_hip = cls.__init__, cls.forward_hip
-
-    def __init__(self, *args, skip_topk_buffer_clear: bool = False, **kwargs):
-        if skip_topk_buffer_clear:
-            raise NotImplementedError("lumi_ml4: fused indexer K-cache writes are off")
-        stock_init(self, *args, **kwargs)
-
-    def forward_hip(self, hidden_states, q_fp8, k, weights):
-        from vllm._aiter_ops import rocm_aiter_ops
-
-        if rocm_aiter_ops.is_enabled():
-            return stock_hip(self, hidden_states, q_fp8, k, weights)
-        import vllm.v1.attention.ops.rocm_aiter_mla_sparse  # noqa: F401 - registers the op
-
-        return torch.ops.vllm.rocm_aiter_sparse_attn_indexer(
-            hidden_states, module._encode_layer_name(self.k_cache.prefix),
-            self.k_cache.kv_cache, q_fp8, k, weights, self.quant_block_size,
-            self.scale_fmt, self.topk_tokens, self.head_dim, self.max_model_len,
-            self.max_total_seq_len, self.topk_indices_buffer,
-            skip_k_cache_insert=self.skip_k_cache_insert)
-
-    cls.__init__ = __init__
-    cls.forward_hip = forward_hip
+    """vLLM 0.30's SparseAttnIndexer.forward_hip runs the ROCm op with aiter or on
+    gfx11 / gfx950 and raises otherwise; on gfx90a make the same call (op registered by
+    _indexer_op)."""
+    _source_patch(module, "SparseAttnIndexer.forward_hip", "or on_gfx950()",
+                  "or on_gfx950()\n            or True  # lumi_ml4: gfx90a, Triton logits")
 
 
 def _kv_layer_config(module) -> None:
@@ -172,9 +148,12 @@ def _mla_kv_sharing(module) -> None:
     Mistral Large 4's nine sharing layers (39, 43, ..., 71) each got a private cache that
     nothing writes (MistralMLA skips their writes) and attended to zeros: coherent text,
     GSM8K 25 % (job 24233281; 72 latent caches per token instead of 63)."""
+    from vllm.model_executor.layers.attention import MLAAttention
+
     _source_patch(module, "GPUModelRunner.get_kv_cache_spec",
                   "if isinstance(attn_module, Attention) and (",
-                  "if isinstance(attn_module, (Attention, MLAAttention)) and (")
+                  "if isinstance(attn_module, (Attention, MLAAttention)) and (",
+                  {"MLAAttention": MLAAttention})
 
 
 def _kv_sharing_groups(module) -> None:
