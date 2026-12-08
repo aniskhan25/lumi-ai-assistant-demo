@@ -267,6 +267,15 @@ the sparse-MLA kernel (2× slower at T ≥ 64, see phase 1) costs 3–7 % of dec
 more prefill time. bf16 stays the default; `KV=fp8` is for many long conversations, where
 the bf16 cache (5 full 32k contexts) would limit concurrency first.
 
+### util 0.90 (job 24304469)
+
+With graphs the memory profile counts graph memory (vLLM: 0.85 is equivalent to 0.80
+without it), so 0.90 gives back about what eager had: KV cache **212 400** tokens per GCD
+(6.5 × 32k, +26 %). GSM8K 96 %, needles 2/2 and 6/6, smoke 12/12; 11.0 / 190 / 315 tok/s
+at 1 / 32 / 64 users, the same as 0.85. DIAG (prompt_logprobs, ~6 GiB unseen by the
+profile) was not run at 0.90, so `serve_2node.sh` defaults to 0.90 only with `EAGER=0`
+and without `DIAG=1`.
+
 ## Verdict
 
 Go. The port is about as large as V4.1's, but a different kind of work:
@@ -289,7 +298,7 @@ Go. The port is about as large as V4.1's, but a different kind of work:
    a private `/dev/shm` and a node-local Triton cache. Check GSM8K 200, needles at
    16k / 64k, and decode against prefill.
 3. Speed, one variant per allocation: ✅ CUDA graphs (async scheduling off); ✅ FP8 cache
-   (opt-in: 1.9× KV, 3–7 % slower); util 0.90, TP8 × PP2, DSpark, MoE tiles, sparse kernel launch
+   (opt-in: 1.9× KV, 3–7 % slower); ✅ util 0.90 (+26 % KV); TP8 × PP2, DSpark, MoE tiles, sparse kernel launch
    options at top-k 2048, prefix caching, max-num-seqs.
 4. `prod/mistral-large4-gfx90a`: the `lumi-ml4` wheel, image and 2-node `serve.sh`.
 

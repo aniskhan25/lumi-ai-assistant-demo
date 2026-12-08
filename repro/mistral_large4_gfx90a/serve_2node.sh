@@ -19,8 +19,9 @@
 # (PROBE_GSM8K_N, default 200; PROBE_GSM8K_TOKENS, default 4096: the model reasons by
 # default), needles. DIAG=1: decode vs prefill. LONG=1: needles at
 # 16k / 31k. BENCH=1: decode sweep at 1 / 32 / 64 users (see below). STACKS=1: Python stacks of all processes at the first engine stall. HOLD=1: keep serving after the checks until the walltime. Extra vllm serve
-# arguments: EXTRA="...". UTIL (default 0.85): prompt_logprobs over the 204 800-token
-# vocabulary needs ~6 GiB the profile run does not see; 0.90 runs out of memory on them.
+# arguments: EXTRA="...". UTIL (default 0.90 with graphs, which the profile counts,
+# 0.85 eager or with DIAG=1): prompt_logprobs over the 204 800-token vocabulary needs
+# ~6 GiB the profile run does not see; eager at 0.90 runs out of memory on them.
 set -euo pipefail
 
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
@@ -33,13 +34,14 @@ LOG="${REPO}/benchmarks/results/ml4/job_${SLURM_JOB_ID}"
 mkdir -p "${LOG}"
 [ -f "${MODEL}/params.json" ] || { echo "MODEL=${MODEL}: no params.json"; exit 1; }
 
+UTIL_DEFAULT=0.85; [ "${EAGER:-1}" = 0 ] && [ "${DIAG:-0}" != 1 ] && UTIL_DEFAULT=0.90
 ARGS=(--served-model-name ml4 --host 0.0.0.0 --port "${PORT}"
       --tokenizer-mode mistral --config-format mistral --load-format mistral --dtype bfloat16
       --tensor-parallel-size $((8 * NNODES))
       --moe-backend triton_unfused --kv-cache-dtype "${KV:-auto}"
       --max-model-len "${MAX_LEN:-32768}" --max-num-seqs "${SEQS:-64}"
       --max-num-batched-tokens "${BATCHED:-4096}"
-      --gpu-memory-utilization "${UTIL:-0.85}" --enable-prompt-tokens-details)
+      --gpu-memory-utilization "${UTIL:-${UTIL_DEFAULT}}" --enable-prompt-tokens-details)
 [ "${EP:-1}" = 1 ] && ARGS+=(--enable-expert-parallel)
 if [ "${EAGER:-1}" = 1 ]; then
   ARGS+=(--enforce-eager)
