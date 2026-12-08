@@ -5,7 +5,7 @@ set -euo pipefail
 JOB="$(squeue -u "${USER}" -n dsv41-dev -t R -h -o %i | head -n1)"
 [ -n "${JOB}" ] || { echo "no running dsv41-dev hold: sbatch [--partition=dev-g] repro/deepseek_v41_gfx90a/hold_gpu.sh"; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
-CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif}"
+CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 module load Local-LAIF lumi-aif-singularity-bindings >/dev/null 2>&1
 srun --jobid="${JOB}" --overlap --ntasks=1 bash -c 'export HIP_VISIBLE_DEVICES="${ROCR_VISIBLE_DEVICES}"; exec "$@"' _ \
   singularity exec --env "PYTHONPATH=${HERE}:/opt/venv/lib/python3.12/site-packages" "${CONTAINER}" "$@"

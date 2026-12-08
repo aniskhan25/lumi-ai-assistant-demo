@@ -77,7 +77,7 @@
 # ranks > 0 go to server-rank<N>.log.
 set -euo pipefail
 
-CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif}"
+CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
 MODEL_DIR="models--deepseek-ai--DeepSeek-V4-Flash"; [ "${V41:-0}" = 1 ] && MODEL_DIR="models--deepseek-ai--DeepSeek-V4.1-Flash"
 SNAPSHOT="$(ls -d /scratch/${SLURM_JOB_ACCOUNT}/${USER}/hf-cache/hub/${MODEL_DIR}/snapshots/* | head -n1)"

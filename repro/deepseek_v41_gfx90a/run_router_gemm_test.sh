@@ -12,7 +12,7 @@
 # V4.1 router GEMM (5120 -> 384, fp32 out) tile sweep for score_mm (test_router_gemm.py, one GCD)
 #   sbatch repro/deepseek_v41_gfx90a/run_router_gemm_test.sh    # from the repo root
 set -euo pipefail
-CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif}"
+CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
 module load Local-LAIF lumi-aif-singularity-bindings
 export HIP_VISIBLE_DEVICES="${ROCR_VISIBLE_DEVICES}"

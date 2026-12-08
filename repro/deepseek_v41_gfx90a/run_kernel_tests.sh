@@ -19,7 +19,7 @@
 #   PYTEST_ARGS="-k decode" sbatch repro/deepseek_v41_gfx90a/run_kernel_tests.sh
 set -euo pipefail
 
-CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif}"
+CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 HERE="${SLURM_SUBMIT_DIR:-$(pwd)}/repro/deepseek_v41_gfx90a"
 RESULTS="${SLURM_SUBMIT_DIR:-$(pwd)}/benchmarks/results/dsv4-kernels/job_${SLURM_JOB_ID}"
 mkdir -p "${RESULTS}"

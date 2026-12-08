@@ -13,7 +13,7 @@
 #   TP=8 sbatch repro/deepseek_v41_gfx90a/run_tiny.sh        (EAGER= for CUDA graphs)
 set -euo pipefail
 HERE="${SLURM_SUBMIT_DIR}/repro/deepseek_v41_gfx90a"
-CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif}"
+CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 module load Local-LAIF lumi-aif-singularity-bindings
 export HIP_VISIBLE_DEVICES="${ROCR_VISIBLE_DEVICES}"
 SHM="/tmp/shm-${SLURM_JOB_ID}"; mkdir -p "${SHM}"
