@@ -1,0 +1,22 @@
+#!/bin/bash
+# Submit best.env's configuration with a fixed workload, for A/B runs between builds:
+#   repro/deepseek_v41_gfx90a/submit_best.sh bench   [sbatch args]   # GSM8K 200 + needles + decode sweep 1/16/32/64
+#   repro/deepseek_v41_gfx90a/submit_best.sh agentic [sbatch args]   # 32 agentic conversations (agentic_bench.py)
+# CLONE=<another clone> runs that clone's best.env and run_v4_serve.sh (e.g. the vLLM 0.26
+# branch, with its own container default). One build per allocation: a run's first requests
+# pay one-time compilation, so builds are never compared inside one job.
+set -euo pipefail
+MODE="${1:?bench|agentic}"; shift
+CLONE="${CLONE:-$(cd "$(dirname "$0")/../.." && pwd)}"
+cd "${CLONE}"
+set -a
+# shellcheck disable=SC1091
+. repro/deepseek_v41_gfx90a/best.env
+set +a
+export MORE_VLLM_ARGS="${VLLM_ARGS}" READY_TIMEOUT="${READY_TIMEOUT:-5400}"
+case "${MODE}" in
+  bench) export PROBE_GSM8K_N=200 BENCH=1 BENCH_DATA=gsm8k CONCURRENCIES="1 16 32 64" ;;
+  agentic) export PROBE=0 AGENTIC=1 AGENTIC_CONVS="${AGENTIC_CONVS:-32}" ;;
+  *) echo "mode: bench|agentic"; exit 2 ;;
+esac
+exec sbatch --time="${TIME:-02:30:00}" --job-name="dsv41-${MODE}" "$@" repro/deepseek_v41_gfx90a/run_v4_serve.sh
