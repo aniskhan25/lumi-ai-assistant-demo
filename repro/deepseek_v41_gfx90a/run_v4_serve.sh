@@ -95,6 +95,14 @@ export HIP_VISIBLE_DEVICES="${ROCR_VISIBLE_DEVICES}"
 export HF_HOME="/scratch/${SLURM_JOB_ACCOUNT}/${USER}/hf-cache" HF_HUB_OFFLINE=1
 export VLLM_CACHE_ROOT="/scratch/${SLURM_JOB_ACCOUNT}/${USER}/vllm-cache"
 export MIOPEN_CUSTOM_CACHE_DIR="/tmp/miopen-cache-${USER}" MIOPEN_USER_DB_PATH="/tmp/miopen-config-${USER}"
+# Triton's compile cache off $HOME (100k-file quota; ~/.triton reached 88k files and
+# compiles failed with "Disk quota exceeded"), one per image (Triton 3.7.1 here). Multi-node
+# runs keep it node-local: a cache shared across nodes on Lustre hangs start-up.
+if [ "${SLURM_JOB_NUM_NODES:-1}" -gt 1 ]; then
+  export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-/tmp/triton-${SLURM_JOB_ID}}"
+else
+  export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-/scratch/${SLURM_JOB_ACCOUNT}/${USER}/triton-cache-laif20261203}"
+fi
 # Shared node: a co-tenant's job end wipes /dev/shm (laifs-container-recipes#46).
 SHM="/tmp/shm-${SLURM_JOB_ID}"; mkdir -p "${SHM}"
 RUN=(singularity exec -B "${SHM}:/dev/shm")
