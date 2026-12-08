@@ -320,6 +320,13 @@ Served (job 24308588, graphs to 64, util 0.90, bf16 cache): smoke 12/12, GSM8K 9
 | 32 | 190 → **222** (+17 %) | 160 → 136 ms |
 | 64 | 315 → **356** (+13 %) | 173 → 153 ms |
 
+Profile with the tiles (job 24309128, `tools/prof_allreduce.py`): at one user the
+all-reduce after the MoE now waits 228 µs (740 before), but the one after attention
+301 µs (95 before), and the host waits on the GPU only 6 ms a step (31 before). The CPU
+now takes ~52 ms a step to issue 117 graph pieces and the eager attention and indexer of
+72 layers: decode is launch-bound. Next: full graphs for decode (`FULL_AND_PIECEWISE`, as
+on V4.1), which capture attention and the indexer too.
+
 ## Verdict
 
 Go. The port is about as large as V4.1's, but a different kind of work:
