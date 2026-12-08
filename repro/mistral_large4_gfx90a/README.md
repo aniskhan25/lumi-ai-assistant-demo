@@ -276,6 +276,41 @@ at 1 / 32 / 64 users, the same as 0.85. DIAG (prompt_logprobs, ~6 GiB unseen by 
 profile) was not run at 0.90, so `serve_2node.sh` defaults to 0.90 only with `EAGER=0`
 and without `DIAG=1`.
 
+### Decode profile (`PROFILE=1`, job 24307783)
+
+vLLM's torch profiler over 64-token decodes, 16 ranks; `tools/prof_summary.py` per rank.
+
+| per step | 1 user | 32 users |
+|---|---|---|
+| step | 90 ms | 143 ms |
+| GPU busy | 94 % | 78 % (~30 ms host gap: async scheduling is off) |
+| all-reduce kernels (144) | 48 ms | 39 ms |
+| MoE expert GEMMs | 10–13 ms | 30 ms |
+| everything else | 25 ms | 43 ms |
+
+At one user the all-reduce after attention takes 40–160 µs, the one after the MoE ~740 µs:
+the token's 4 experts sit on at most 4 of 16 GCDs, where the two MXFP4 `matmul_ogs` calls
+take 331 + 354 µs (48 and 24 workgroups on 110 CUs, 53–114 GB/s), and the other GCDs wait
+for them. Imbalance across ranks over a step is small (10–13 ms of expert GEMM each); the
+cost is the per-layer wait. At 32 users every rank reads all 8 of its experts a layer at
+~83 % of HBM bandwidth, so the expert GEMMs are already efficient there.
+
+### MoE tiles (`lumi_ml4/moe_small.py`, `tests/test_moe_matmul.py`, job 24308288)
+
+Forced `block_n` / `split_k` per token count, one GCD, every token with one expert on the
+rank (µs per call, default → best):
+
+| tokens | gate/up [6144 → 12288] | down [6144 → 6144] |
+|---|---|---|
+| 1 | 276 → 121 (32 / 1) | 288 → 81 (32 / 2) |
+| 8 | 639 → 406 (128 / 2) | 294 → 217 (128 / 2–4) |
+| 64 | 736 → 590 (128 / 2) | 377 → 301 (128 / 2) |
+| 1 024 | 3 770 → 3 106 (128 / 1) | 2 152 → 1 648 (128 / 1) |
+| 4 096 | 10 689 → 7 947 (128 / 1) | 5 524 → 4 438 (128 / 1) |
+
+Same output up to the split-K summation order (≤ 4e-3). `pack_bitmatrix` with 16-row
+blocks as on V4.1. On by default; `VLLM_ML4_MOE_TILES=0` restores the stock launches.
+
 ## Verdict
 
 Go. The port is about as large as V4.1's, but a different kind of work:
@@ -298,8 +333,10 @@ Go. The port is about as large as V4.1's, but a different kind of work:
    a private `/dev/shm` and a node-local Triton cache. Check GSM8K 200, needles at
    16k / 64k, and decode against prefill.
 3. Speed, one variant per allocation: ✅ CUDA graphs (async scheduling off); ✅ FP8 cache
-   (opt-in: 1.9× KV, 3–7 % slower); ✅ util 0.90 (+26 % KV); TP8 × PP2, DSpark, MoE tiles, sparse kernel launch
-   options at top-k 2048, prefix caching, max-num-seqs.
+   (opt-in: 1.9× KV, 3–7 % slower); ✅ util 0.90 (+26 % KV); ✅ decode profile; ✅ MoE
+   tiles. Next: async scheduling back (the 30 ms host gap at 32 users), DSpark, sparse
+   kernel launch options at top-k 2048, prefix caching, max-num-seqs. TP8 × PP2 needs
+   pipeline parallelism, which the upstream model does not support.
 4. `prod/mistral-large4-gfx90a`: the `lumi-ml4` wheel, image and 2-node `serve.sh`.
 
 ## Files
