@@ -27,7 +27,7 @@ set -euo pipefail
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
 HERE="${REPO}/repro/mistral_large4_gfx90a"
 MODEL="${MODEL:-/flash/${SLURM_JOB_ACCOUNT}/${USER}/Mistral-Large-4-1T-A52B-Quark-MXFP4}"
-CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif}"
+CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 NNODES="${SLURM_JOB_NUM_NODES}"
 PORT="${PORT:-8000}"
 LOG="${REPO}/benchmarks/results/ml4/job_${SLURM_JOB_ID}"

@@ -13,7 +13,7 @@
 #   sbatch repro/mistral_large4_gfx90a/tests/run_moe_matmul.sh    # from the repo root
 #   MOE_LAUNCH_SWEEP=1: launch options on the served tiles instead
 set -euo pipefail
-CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif}"
+CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 HERE="${SLURM_SUBMIT_DIR:-$(pwd)}/repro/mistral_large4_gfx90a"
 module load Local-LAIF lumi-aif-singularity-bindings
 export HIP_VISIBLE_DEVICES="${ROCR_VISIBLE_DEVICES}" TRITON_CACHE_DIR="/tmp/triton-${SLURM_JOB_ID}"

@@ -13,7 +13,7 @@
 # The environment is serve_2node.sh's. Extra env (e.g. NCCL_PROTO=Simple) passes through.
 set -euo pipefail
 HERE="${SLURM_SUBMIT_DIR}/repro/mistral_large4_gfx90a/tools"  # sbatch runs a spool copy
-CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif}"
+CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 module load Local-LAIF lumi-aif-singularity-bindings
 export MASTER_ADDR="$(scontrol show hostnames "${SLURM_JOB_NODELIST}" | head -n 1)"
 export MASTER_PORT="1${SLURM_JOB_ID: -4}"
