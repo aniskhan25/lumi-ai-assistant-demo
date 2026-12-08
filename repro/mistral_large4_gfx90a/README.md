@@ -248,6 +248,25 @@ queues at all.
 under 2 GB read per GCD a step, a millisecond or two of HBM time. Suspects: 144 inter-node
 all-reduces a step, and 72 eager attention + indexer breaks between graph segments.
 
+### FP8 latent cache (`KV=fp8`, job 24288056)
+
+Same graphs and settings, `--kv-cache-dtype fp8`:
+
+| | bf16 (24286891, 24287790) | FP8 |
+|---|---|---|
+| KV cache per GCD | 168 576 tokens (5.1 × 32k) | **313 904** (9.6 × 32k) |
+| GSM8K 200 | 94–96 % | 96.5 % |
+| needles 2k / 17k, 16k / 31k | 2/2, 6/6 | 2/2, 6/6 |
+| decode vs prefill, mean \|Δ logprob\| at 3k–20k | 0.034–0.039 | 0.043–0.046 |
+| gold-text perplexity (5 texts) | 2.96–7.76 | 2.93–7.85 |
+| TTFT 16k / 31k needle | 9.0 / 19.0 s | 12.4 / 25.5 s |
+| tok/s at 1 / 32 / 64 users | 11.0 / 186 / 312 | 10.7 / 177 / 290 |
+
+FP8 nearly doubles the cache at no visible accuracy cost, but the software FP8 decode in
+the sparse-MLA kernel (2× slower at T ≥ 64, see phase 1) costs 3–7 % of decode and a third
+more prefill time. bf16 stays the default; `KV=fp8` is for many long conversations, where
+the bf16 cache (5 full 32k contexts) would limit concurrency first.
+
 ## Verdict
 
 Go. The port is about as large as V4.1's, but a different kind of work:
@@ -269,8 +288,8 @@ Go. The port is about as large as V4.1's, but a different kind of work:
    `exp/aitta-best-configs` multi-node launcher. Needs `FI_MR_CACHE_MONITOR=userfaultfd`,
    a private `/dev/shm` and a node-local Triton cache. Check GSM8K 200, needles at
    16k / 64k, and decode against prefill.
-3. Speed, one variant per allocation: ✅ CUDA graphs (async scheduling off); FP8 cache, util
-   0.90, TP8 × PP2, DSpark, MoE tiles, sparse kernel launch
+3. Speed, one variant per allocation: ✅ CUDA graphs (async scheduling off); ✅ FP8 cache
+   (opt-in: 1.9× KV, 3–7 % slower); util 0.90, TP8 × PP2, DSpark, MoE tiles, sparse kernel launch
    options at top-k 2048, prefix caching, max-num-seqs.
 4. `prod/mistral-large4-gfx90a`: the `lumi-ml4` wheel, image and 2-node `serve.sh`.
 
