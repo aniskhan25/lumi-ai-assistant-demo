@@ -175,18 +175,19 @@ if [ "${BENCH:-0}" = 1 ]; then
   done
 fi
 if [ "${PROFILE:-0}" = 1 ]; then
-  decode() {  # n concurrent 64-token decodes
+  decode() {  # n concurrent 64-token decodes; wait on these pids only (not the server)
+    local pids=()
     for _ in $(seq "$1"); do
       curl -s -m 600 "${URL}/v1/chat/completions" -H "Content-Type: application/json" -d \
         '{"model":"ml4","messages":[{"role":"user","content":"Tell a long story about the sea."}],"max_tokens":64,"ignore_eos":true}' \
-        > /dev/null &
-    done; wait
+        > /dev/null & pids+=($!)
+    done; wait "${pids[@]}"
   }
   decode 4  # warm
   for c in ${PROF_CONC:-1 32}; do
-    curl -s -X POST "${URL}/start_profile" || STATUS=1
+    curl -s -m 300 -X POST "${URL}/start_profile" || STATUS=1
     decode "${c}"
-    curl -s -X POST "${URL}/stop_profile" || STATUS=1
+    curl -s -m 600 -X POST "${URL}/stop_profile" || STATUS=1
     sleep 60  # traces are written after stop
     mkdir -p "${LOG}/prof/c${c}"; find "${LOG}/prof" -maxdepth 1 -type f -exec mv {} "${LOG}/prof/c${c}/" \;
     echo "PROFILE c=${c}: $(ls "${LOG}/prof/c${c}" | wc -l) files"
