@@ -86,14 +86,18 @@ def _prenorm_gemm_tiled_kernel(
 # (6 tokens per sequence) are 96-384 rows at 16-64 users.
 TILED_MIN_TOKENS = 96
 TILED_CFG = (64, 64, 512, 4)
-# Extra AMD launch options for the tiled prenorm GEMM.
-TILED_KW: dict = {}
+# Extra AMD launch options for the tiled prenorm GEMM. Triton 3.6 needed none (within 2 % of
+# the best); on Triton 3.7.1 (LAIF 20261203) the defaults cost 12 % at 384 tokens (0.107 vs
+# 0.096 ms) and the measured best for this tile is the 16-wide MFMA with kpack 2 (test_mhc_
+# triton.py section 9, job 24313529).
+TILED_KW: dict = {"matrix_instr_nonkdim": 16, "kpack": 2}
 # Prefill-sized batches: 64 x 32 tiles over 2048-wide chunks. test_mhc_triton.py section 9
 # (job 23993866, Triton 3.6), whole delayed-pre call: 0.311 -> 0.236 ms at 2048 tokens with
 # kpack 2; no gain at 96 (0.104) or 384 (0.104 -> 0.102), so from 1024 tokens on only.
-# Triton 3.7.1 (LAIF 20261203, job 24310964): kpack 2 now costs 1.39x (0.321 ms); the same
-# tile with kpack 1 is the best launch, 0.231 ms.
-TILED_LARGE_MIN, TILED_CFG_LARGE, TILED_KW_LARGE = 1024, (64, 32, 2048, 4), {}
+# Triton 3.7.1 (LAIF 20261203, jobs 24310964 / 24313529): kpack 2 is no longer among the
+# best; this tile with the 16-wide MFMA and kpack 1 is the best launch, 0.231 ms.
+TILED_LARGE_MIN, TILED_CFG_LARGE = 1024, (64, 32, 2048, 4)
+TILED_KW_LARGE: dict = {"matrix_instr_nonkdim": 16}
 
 
 @triton.jit

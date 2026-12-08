@@ -249,9 +249,11 @@ for t in (96, 384, 2048):
     pre_mix = torch.rand(t, HC, device=dev) + 0.1
     args = (residual, fn, scale, base, *EPS[:3], EPS[3], SK)
     want = ref.mhc_pre_delayed_torch(*args, pre_mix=pre_mix)
+    # Served: the dispatch as configured (the large-tile path from TILED_LARGE_MIN tokens on);
+    # the sweep below then forces the small-tile path with each launch option.
+    t0 = timeit(lambda: mhc_pre_delayed_triton(*args, pre_mix=pre_mix))
     saved = (mt.TILED_CFG, mt.TILED_KW, mt.TILED_MIN_TOKENS, mt.TILED_LARGE_MIN)
     mt.TILED_MIN_TOKENS, mt.TILED_LARGE_MIN = 1, None
-    t0 = timeit(lambda: mhc_pre_delayed_triton(*args, pre_mix=pre_mix))
     times = {}
     for cfg, nk, we, kp in itertools.product(
             ((64, 64, 512, 4), (64, 32, 2048, 4), (32, 64, 1024, 4), (64, 64, 1024, 8),
