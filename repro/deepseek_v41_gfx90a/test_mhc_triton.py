@@ -1,5 +1,6 @@
 """lumi_dsv41/mhc_triton.py on one GCD against upstream's torch references
-(vendor/.../kernels/mhc/torch.py: mhc_pre_delayed_torch, mhc_post_torch), V4.1's shapes
+(vllm/model_executor/kernels/mhc/torch.py: mhc_pre_delayed_torch, mhc_post_torch; the
+container's copy, whose code is upstream's 65711a1), V4.1's shapes
 (hc 4, hidden 5120, 20 Sinkhorn iterations): the delayed pre with and without a carried
 pre-mix, the layer-0 form (embedding x with the folded weights), the post; then time per
 call.
@@ -17,8 +18,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from lumi_dsv41.mhc_triton import mhc_post_triton, mhc_pre_delayed_triton  # noqa: E402
 
+# The file itself, without importing the vllm package (as before from vendor/).
+_vllm = pathlib.Path(importlib.util.find_spec("vllm").origin).parent
 spec = importlib.util.spec_from_file_location(
-    "mhc_ref", HERE / "vendor/vllm/model_executor/kernels/mhc/torch.py")
+    "mhc_ref", _vllm / "model_executor/kernels/mhc/torch.py")
 ref = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ref)
 
