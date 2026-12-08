@@ -6,7 +6,7 @@ DeepSeek-V4.1 port (`prod/deepseek-v41-gfx90a`, development on `exp/deepseek-v41
 The checkpoint is AMD's Quark MXFP4 build, run on **2 nodes (16 GCDs)**, language model
 only.
 
-> **Status (2026-12-07): phase 3 in progress, CUDA graphs work on 2 nodes.** Mistral Large 4
+> **Status (2026-12-08): phase 3 in progress; graphs, util 0.90 and MoE tiles: 18.5 / 222 / 356 tok/s at 1 / 32 / 64 users.** Mistral Large 4
 > (Quark MXFP4) serves on 16 GCDs with TP16 + EP and PIECEWISE graphs (async scheduling
 > off): GSM8K 94–96 % of 200 (every miss ran out of the 4 096-token budget while reasoning),
 > needles 6/6 at 16k and 31k, decode agrees with prefill. 11 / 186 / 312 output tok/s at
@@ -310,6 +310,15 @@ rank (µs per call, default → best):
 
 Same output up to the split-K summation order (≤ 4e-3). `pack_bitmatrix` with 16-row
 blocks as on V4.1. On by default; `VLLM_ML4_MOE_TILES=0` restores the stock launches.
+
+Served (job 24308588, graphs to 64, util 0.90, bf16 cache): smoke 12/12, GSM8K 95 % in
+660 s (783 s before), needles 2/2 and 6/6, TTFT 8.5 / 17.9 s at 16k / 31k.
+
+| users | output tok/s before → after | median TPOT before → after |
+|---|---|---|
+| 1 | 11.0 → **18.5** (+68 %) | 90.5 → 53.9 ms |
+| 32 | 190 → **222** (+17 %) | 160 → 136 ms |
+| 64 | 315 → **356** (+13 %) | 173 → 153 ms |
 
 ## Verdict
 
