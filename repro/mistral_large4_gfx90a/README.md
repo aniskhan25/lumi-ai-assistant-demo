@@ -324,8 +324,28 @@ Profile with the tiles (job 24309128, `tools/prof_allreduce.py`): at one user th
 all-reduce after the MoE now waits 228 µs (740 before), but the one after attention
 301 µs (95 before), and the host waits on the GPU only 6 ms a step (31 before). The CPU
 now takes ~52 ms a step to issue 117 graph pieces and the eager attention and indexer of
-72 layers: decode is launch-bound. Next: full graphs for decode (`FULL_AND_PIECEWISE`, as
-on V4.1), which capture attention and the indexer too.
+72 layers: decode looked launch-bound.
+
+### Full graphs for decode (`CG_MODE=FULL_AND_PIECEWISE`, jobs 24309490, 24310610)
+
+In FULL capture the breakable graph runs the eager-break ops (MLA attention, indexer)
+inline, and both capture as they are: the decode path uses device tensors only and our
+kernels size their grids from `max_model_len` and top-k. 11 FULL decode graphs, 2.6 GiB,
+41 s. Correct: smoke 12/12, decode vs prefill mean |Δ| 0.010–0.046, gold perplexity as
+before, GSM8K 95 %, needles 2/2 and 6/6.
+
+| users | PIECEWISE (24308588) | FULL_AND_PIECEWISE |
+|---|---|---|
+| 1 | 18.5 tok/s, 53.9 ms | 18.7 tok/s, 53.5 ms |
+| 32 | 222 | 224 |
+| 64 | 356 | 355 |
+
+No faster: one `hipGraphLaunch` a step and 9 ms of host time instead of 52, but the host
+now waits 46 ms on the GPU, so the piecewise launch cost was hidden already (the profiler
+inflated it). At one user the step is GPU-bound: 146 all-reduces (~80 µs inherent after
+attention, ~220 µs after the MoE, where the expert ranks still take ~200 µs against ~45 µs
+at HBM speed) and ~27 ms of compute. At 32 users ~21 ms of the 118 ms step is the host
+gap between steps (async scheduling off). Kept as an option; frees the host.
 
 ## Verdict
 
