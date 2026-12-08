@@ -36,6 +36,10 @@ def async_copy_replays(keep, step, rank):
     pool = concurrent.futures.ThreadPoolExecutor(1)
 
     rng = random.Random(0)
+    # H2D=1: inputs come from pinned host memory, non_blocking, as vLLM's prepare_inputs
+    # copies the next step's tokens and positions while the previous step still runs.
+    h2d = os.environ.get("H2D") == "1"
+    pinned = {k[0]: k[1].cpu().pin_memory() for k in keep} if h2d else {}
 
     def copy_out(i, ev, bufs):
         with torch.cuda.stream(copy_stream):
@@ -52,7 +56,7 @@ def async_copy_replays(keep, step, rank):
         n, x, bufs, graphs = keep[rng.randrange(len(keep))]
         step(f"async replay {n} #{i}")
         for buf, g in zip(bufs, graphs):
-            buf.copy_(x)
+            buf.copy_(pinned[n] if h2d else x, non_blocking=h2d)
             g.replay()
         ev = torch.cuda.Event()
         ev.record()
