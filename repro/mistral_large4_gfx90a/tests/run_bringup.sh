@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=ml4-bringup
 #SBATCH --account=project_462000131
-#SBATCH --partition=dev-g
+#SBATCH --partition=small-g
 #SBATCH --nodes=1
 #SBATCH --gpus-per-node=1
 #SBATCH --cpus-per-task=7
