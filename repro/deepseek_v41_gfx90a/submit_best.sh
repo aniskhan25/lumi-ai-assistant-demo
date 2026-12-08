@@ -15,7 +15,9 @@ set -a
 set +a
 export MORE_VLLM_ARGS="${VLLM_ARGS}" READY_TIMEOUT="${READY_TIMEOUT:-5400}"
 case "${MODE}" in
-  bench) export PROBE_GSM8K_N=200 BENCH=1 BENCH_DATA=gsm8k CONCURRENCIES="1 16 32 64" ;;
+  # 4 prompts per slot: the steady-state sweep behind best.env (job 23983327); the
+  # script default of 2 is ramp- and tail-dominated (-16 % at 16 users, job 24311046).
+  bench) export PROBE_GSM8K_N=200 BENCH=1 BENCH_DATA=gsm8k CONCURRENCIES="1 16 32 64" PROMPTS_PER_SLOT=4 ;;
   agentic) export PROBE=0 AGENTIC=1 AGENTIC_CONVS="${AGENTIC_CONVS:-32}" ;;
   *) echo "mode: bench|agentic"; exit 2 ;;
 esac
