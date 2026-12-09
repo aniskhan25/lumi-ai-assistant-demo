@@ -37,3 +37,4 @@ for s in ${STEPS:-kernels tiny}; do
   esac
 done
 echo "BRINGUP STATUS=${STATUS}"
+exit "${STATUS}"

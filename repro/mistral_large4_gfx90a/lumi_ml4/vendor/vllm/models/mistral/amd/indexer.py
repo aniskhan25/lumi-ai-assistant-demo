@@ -151,8 +151,10 @@ class MistralIndexer(nn.Module):
         self.fuse_q = self.ssmax is not None and fusion_enabled("indexer_q")
         self.fuse_k = fusion_enabled("indexer_k")
         self.fuse_q_norm = fusion_enabled("indexer_q_norm")
-        # K goes straight to the FP8 cache and the Q launch clears the top-k
-        # rows, so the indexer op skips both. Under PCP/DP it gathers K first.
+        # K goes straight to the FP8 cache, so the indexer op skips the insert.
+        # The Q launch also clears the top-k rows; vLLM 0.30's op clears them
+        # again (it no longer takes skip_topk_buffer_clear). Under PCP/DP it
+        # gathers K first.
         parallel_config = vllm_config.parallel_config
         self.fuse_k_cache = (
             self.fuse_q
@@ -182,7 +184,6 @@ class MistralIndexer(nn.Module):
             get_max_prefill_buffer_size(vllm_config),
             topk_indices_buffer,
             skip_k_cache_insert=self.fuse_k_cache,
-            skip_topk_buffer_clear=self.fuse_k_cache,
         )
 
     def forward(
