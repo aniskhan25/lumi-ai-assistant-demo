@@ -6,7 +6,13 @@ DeepSeek-V4.1 port (`prod/deepseek-v41-gfx90a`, development on `exp/deepseek-v41
 The checkpoint is AMD's Quark MXFP4 build, run on **2 nodes (16 GCDs)**, language model
 only.
 
-> **Status (2026-12-08): phase 3 in progress; graphs, util 0.90 and MoE tiles: 18.5 / 222 / 356 tok/s at 1 / 32 / 64 users.** Mistral Large 4
+> **vLLM 0.30 (LAIF 20261203, this branch), 2026-12-09: phase 1 passes** (job 24335412):
+> kernel tests, tiny model eager and graphs, bf16 and FP8 cache, KV sharing bound. Three
+> 0.30 fixes: indexer has no `skip_topk_buffer_clear`; triton_kernels refuses split-K for
+> MXFP4 weights (moe_small drops it, keeps block_n); model runner v2 KV sharing for
+> MLAAttention. Next: 2-node serve, GSM8K, needles, then speed vs the 0.26 numbers below.
+>
+> **Status on 0.26 (2026-12-08): phase 3 in progress; graphs, util 0.90 and MoE tiles: 18.5 / 222 / 356 tok/s at 1 / 32 / 64 users.** Mistral Large 4
 > (Quark MXFP4) serves on 16 GCDs with TP16 + EP and PIECEWISE graphs (async scheduling
 > off): GSM8K 94–96 % of 200 (every miss ran out of the 4 096-token budget while reasoning),
 > needles 6/6 at 16k and 31k, decode agrees with prefill. 11 / 186 / 312 output tok/s at
