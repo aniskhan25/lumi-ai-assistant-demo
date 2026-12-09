@@ -40,6 +40,14 @@ def register() -> None:
 
     import os
 
+    # 0.30 starts workers with OMP_NUM_THREADS = CPUs / workers (14 on LUMI-G; 0.26 used 1)
+    # and drops to 1 only after loading. 14 threads copying from the memory-mapped
+    # checkpoint on Lustre defeat its read-ahead: weights 998 s against 179 s with 1 (jobs
+    # 24331363 / 24331976), the two 101 GB Engram shards 6 min each against 33 s. Set
+    # here, in the API process, the engine core and workers inherit it; vLLM keeps an
+    # external value, and serving runs on 1 thread either way.
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+
     if os.environ.get("DSV41_MOE_PACK") == "1":
         # V4 plugin's moe_small: pack_bitmatrix with 16-row blocks (bit-identical; vLLM
         # launches 512-row blocks whatever the batch). Its expert GEMM tiles are for V4's
