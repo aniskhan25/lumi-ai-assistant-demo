@@ -77,6 +77,9 @@ export MIOPEN_CUSTOM_CACHE_DIR="/tmp/miopen-cache-${USER}" MIOPEN_USER_DB_PATH="
 export FI_MR_CACHE_MONITOR=userfaultfd   # multi-node RCCL hang (laifs-container-recipes#44)
 export VLLM_USE_BREAKABLE_CUDAGRAPH=1
 export VLLM_ENGINE_READY_TIMEOUT_S=6000
+# vLLM 0.30 loads with OMP_NUM_THREADS = CPUs / workers (7 here; 0.26 used 1); threaded
+# copies from the mmapped checkpoint defeat Lustre read-ahead (DSV4.1: 998 s vs 179 s).
+export OMP_NUM_THREADS=1
 export LUMI_ML4_STACKS="$([ "${STACKS:-0}" = 1 ] && echo "${LOG}/stacks")"
 RANK=\${SLURM_PROCID}
 EXTRA_RANK=()
