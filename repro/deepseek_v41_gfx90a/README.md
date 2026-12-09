@@ -4,6 +4,25 @@ Should we try to port `deepseek-ai/DeepSeek-V4.1-Flash` to LAIF's vLLM 0.26, as 
 Qwen3.8-Flash (branch `exp/qwen38-flash-gfx90a`)? This is the de-risking pass, before any
 port work and before downloading its 475 GiB.
 
+> **Status (2026-12-09): ported to LAIF 20261203 (vLLM 0.30), `best.env` unchanged.
+> Decode 73.2 / 513 / 794 / 1038 out tok/s at 1 / 16 / 32 / 64 users (job 24331976; 74.1 /
+> 531 / 798 / 1025 in job 24313205) against a same-day 0.26 control of 63.1 / 512 / 670 /
+> 972 (job 24312305). GSM8K 98.5 %, sanity 5/5, needles 2/2. Cold prefill 1.12 / 3.89 /
+> 7.24 s at 4k / 16k / 30k (job 24331365; 0.26: 1.19 / 3.77 / 6.99). Agentic 168 out tok/s
+> at 32 conversations (job 24331363) against 172 for the 0.26 control (job 24331366): TPOT
+> 134-138 against 139-142 ms, median TTFT 8.5 against 7.2 s at 8-16k. Start-up: 0.30 loads
+> with 14 OpenMP threads a worker (0.26: 1), which defeats Lustre read-ahead on the mmapped
+> checkpoint: weights 998 s, the two 101 GB Engram shards 6 min each (33 s on 0.26); the
+> plugin now sets `OMP_NUM_THREADS=1`: weights 179-187 s, ready in 9.5-11.5 min (jobs
+> 24331976, 24332692). KV pool at 0.92: 2.05M tokens (0.26: 2.24M; 0.30 budgets CUDA-graph
+> memory). Preemption after a prefix hit (`PREEMPT_CHECK=1`, 166k-token pool from
+> `--num-gpu-blocks-override 8000`; `--gpu-memory-utilization 0.68` leaves no KV pool on
+> 0.30): 46 preemptions, tail logprobs unchanged, check OK (job 24333788). Answers 56 / 64
+> under pressure against 60 / 64 at 16 at a time, but the first preemption came about 4,800
+> tokens into every request, well after its answer, so the drop is batch-composition
+> variance (59 / 59 at 64 at once without preemption, job 24332692). Not yet re-run on
+> 0.30: the 2 h stability run and long context at 128k.**
+>
 > **Status (2026-11-25, later): balanced expert placement (`EXPERT_PLACEMENT=1`, from
 > measured router counts): agentic load 175 output tok/s at 32 conversations against 168
 > on the same code (+4.2 %), GSM8K 99 % (jobs 24005517 / 24005990).**
