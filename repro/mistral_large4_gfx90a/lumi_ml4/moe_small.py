@@ -63,17 +63,30 @@ def install() -> None:
     pkg = stock.__module__.rsplit(".", 1)[0]  # vLLM's (aliased) triton_kernels
     of = importlib.import_module(pkg + ".matmul_ogs_details.opt_flags")
 
+    # vLLM 0.30's triton_kernels refuses split-K for MX weights and for the scatter (down)
+    # GEMM (matmul_ogs: can_use_split_k); 0.26 allowed it. The first refusal for a GEMM
+    # drops split_k for it and keeps block_n.
+    no_split = set()
+
     def matmul_ogs(x, w, bias, routing_data=None, gather_indx=None, scatter_indx=None, **kw):
-        cons = None
+        cons = kind = None
         if routing_data is not None and gather_indx is not None:  # gate/up: x is [tokens, K]
-            cons = _pick(GATE_UP, x.shape[0])
+            kind, cons = "gate_up", _pick(GATE_UP, x.shape[0])
         elif routing_data is not None and scatter_indx is not None:  # down: x is [tokens*topk, I]
-            cons = _pick(DOWN, x.shape[0] // TOPK)
+            kind, cons = "down", _pick(DOWN, x.shape[0] // TOPK)
         if cons is None:
             return stock(x, w, bias, routing_data, gather_indx, scatter_indx, **kw)
+        if kind in no_split:
+            cons = {"block_n": cons["block_n"]}
         saved = of._opt_flags_constraints
         of._opt_flags_constraints = {**saved, **cons}
         try:
+            return stock(x, w, bias, routing_data, gather_indx, scatter_indx, **kw)
+        except of.InapplicableConstraint:
+            if kind in no_split or cons.get("split_k", 1) == 1:
+                raise
+            no_split.add(kind)
+            of._opt_flags_constraints = {**saved, "block_n": cons["block_n"]}
             return stock(x, w, bias, routing_data, gather_indx, scatter_indx, **kw)
         finally:
             of._opt_flags_constraints = saved
