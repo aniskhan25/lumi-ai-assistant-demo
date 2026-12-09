@@ -321,6 +321,13 @@ if [ "${PREEMPT_CHECK:-0}" = 1 ]; then
     "http://127.0.0.1:${PORT}" dsv4 "${GSM8K}" ${PREEMPT_ARGS:-} || STATUS=1
 fi
 
+# LONG_CHECK=1: needles and cold TTFT at long prompts (long_context_check.py; LONG_LENGTHS,
+# default 32k 64k 118k); serve with --max-model-len 131072 in MORE_VLLM_ARGS
+if [ "${LONG_CHECK:-0}" = 1 ]; then
+  "${RUN[@]}" python "${REPO}/repro/deepseek_v41_gfx90a/long_context_check.py" \
+    "http://127.0.0.1:${PORT}" dsv4 "${GSM8K}" ${LONG_LENGTHS:-} || STATUS=1
+fi
+
 # AGENTIC=1: concurrent conversations resending a growing context (agentic_bench.py);
 # AGENTIC_CONVS (default "32 64") conversations at once, AGENT_* env for lengths and time
 if [ "${AGENTIC:-0}" = 1 ]; then
