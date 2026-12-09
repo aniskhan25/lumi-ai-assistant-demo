@@ -156,6 +156,18 @@ def _mla_kv_sharing(module) -> None:
                   {"MLAAttention": MLAAttention})
 
 
+def _mla_kv_sharing_v2(module) -> None:
+    """The same gap in 0.30's model runner v2: get_shared_kv_cache_layers collects
+    Attention layers only, so a sharing MLAAttention layer gets no spec, no group and no
+    cache (KeyError 'model.layers.6.self_attn.attn' in the tiny model, job 24333058)."""
+    from vllm.model_executor.layers.attention import MLAAttention
+
+    _source_patch(module, "get_shared_kv_cache_layers",
+                  "get_layers_from_vllm_config(vllm_config, Attention)",
+                  "get_layers_from_vllm_config(vllm_config, (Attention, MLAAttention))",
+                  {"MLAAttention": MLAAttention})
+
+
 def _kv_sharing_groups(module) -> None:
     """With per-layer specs in one group (UniformTypeKVCacheSpecs: latent + indexer
     caches) 0.26 adds a sharing layer to the group's layer_names only, and the runner's
@@ -238,6 +250,7 @@ HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
 HOOKS.setdefault("vllm.model_executor.layers.quantization.quark.quark", []).append(_quark_fp8_block)
 HOOKS.setdefault("vllm.v1.worker.utils", []).append(_kv_sharing_groups)
+HOOKS.setdefault("vllm.v1.worker.gpu.attn_utils", []).append(_mla_kv_sharing_v2)
 HOOKS.setdefault("vllm.model_executor.layers.fused_moe.router.fused_topk_router",
                  []).append(_router_guard)
 HOOKS.setdefault("vllm.v1.worker.gpu_model_runner", []).extend(
