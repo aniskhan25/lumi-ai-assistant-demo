@@ -20,8 +20,24 @@ port work and before downloading its 475 GiB.
 > 0.30): 46 preemptions, tail logprobs unchanged, check OK (job 24333788). Answers 56 / 64
 > under pressure against 60 / 64 at 16 at a time, but the first preemption came about 4,800
 > tokens into every request, well after its answer, so the drop is batch-composition
-> variance (59 / 59 at 64 at once without preemption, job 24332692). Not yet re-run on
-> 0.30: the 2 h stability run and long context at 128k.**
+> variance (59 / 59 at 64 at once without preemption, job 24332692). Stability (job
+> 24335645): 64 agentic conversations, 130-min window, 165 out tok/s (149-172 a 10-min
+> interval), 87 % cached, 92.4 % right, 0 errors, 0 preemptions; TPOT 138-143 ms (0.26:
+> 149-154), median TTFT 32 / 22 / 24 s at 8-16k / 16-24k / 24-32k (0.26: 29 / 23 / 24).
+> Memory flat while sampled (GPU 61.1 -> 61.6 GiB per GCD, host RSS 323.7 -> 323.8 GiB over
+> the first 65 min under load; the sampler then hung on rocm-smi, now under a timeout).
+> Long context at `--max-model-len 131072` (job 24335644): needles 9/9 at 31k / 62k / 114k,
+> cold TTFT 7.1-7.3 / 15.0-15.1 / 31.0-31.4 s (0.26: 6.9-7.0 / 14.7-15.4 / 30.0-30.1),
+> GSM8K 99 %, no OOM; decode 84 / 776 / 976 out tok/s at 1 / 32 / 64 (0.26 at 128k: 62 /
+> 682 / 917).**
+>
+> **Open on 0.30 (not blocking at 32k):** the KV pool at 128k is 2.26M tokens against 3.22M
+> on 0.26 (-30 %): weights + non-torch memory is 41.5 GiB per GCD at 32k and 46.0 at 128k
+> (0.26: 38.9), CUDA graphs 5.5-5.8 GiB (0.26: 4.0), so ~2.6 GiB fixed plus ~4.5 GiB that
+> scales with max_model_len (a resident [rows, max_model_len] buffer is the suspect). Host
+> RSS is 324 GiB against 228 on 0.26: each worker holds ~12.5 GiB more anonymous memory in
+> ~3,400 mappings of 2-64 MB (allocator blocks; the Engram tables are unchanged at 2 x
+> 11.8 GiB). Constant after start-up, so not a leak; 161 GiB of the node stays available.
 >
 > **Status (2026-11-25, later): balanced expert placement (`EXPERT_PLACEMENT=1`, from
 > measured router counts): agentic load 175 output tok/s at 32 conversations against 168

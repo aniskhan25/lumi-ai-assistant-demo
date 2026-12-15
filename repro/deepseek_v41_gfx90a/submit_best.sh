@@ -27,8 +27,9 @@ case "${MODE}" in
   # 128k context: needles at 32k / 64k / 118k, GSM8K, decode at 1 / 32 / 64 (job 24021643).
   long) export PROBE_GSM8K_N=200 LONG_CHECK=1 BENCH=1 BENCH_DATA=gsm8k CONCURRENCIES="1 32 64" \
           PROMPTS_PER_SLOT=4 MORE_VLLM_ARGS="${VLLM_ARGS} --max-model-len 131072" ;;
-  # 64 agentic conversations for 2 h 15 min, progress every 10 min, memory every 5 (job 23988580).
-  stability) export PROBE_GSM8K_N=200 AGENTIC=1 AGENTIC_CONVS=64 AGENT_DURATION=8100 \
+  # 64 agentic conversations, a 135-min window after a 5-min warm-up, progress every 10 min,
+  # memory every 5 (job 23988580).
+  stability) export PROBE_GSM8K_N=200 AGENTIC=1 AGENTIC_CONVS=64 AGENT_DURATION=8400 \
                AGENT_WARMUP=300 AGENT_REPORT_EVERY=600 SAMPLE_MEM=300 TIME="${TIME:-03:15:00}" ;;
   *) echo "mode: bench|agentic|prefill|long|stability"; exit 2 ;;
 esac

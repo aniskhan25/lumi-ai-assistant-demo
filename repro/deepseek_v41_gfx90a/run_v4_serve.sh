@@ -267,7 +267,8 @@ fi
 # to ${LOG}/mem.txt (long-run stability).
 if [ -n "${SAMPLE_MEM:-}" ]; then
   ( while sleep "${SAMPLE_MEM}"; do
-      gpu=$("${RUN[@]}" rocm-smi --showmeminfo vram --csv 2>/dev/null | awk -F, '/^card/ {printf "%.1f ", $3/2^30}')
+      # timeout: one hung rocm-smi call stopped the sampler 75 min into job 24335645
+      gpu=$(timeout 120 "${RUN[@]}" rocm-smi --showmeminfo vram --csv 2>/dev/null | awk -F, '/^card/ {printf "%.1f ", $3/2^30}')
       rss=$(ps -u "${USER}" -o rss=,args= | awk '/VLLM::|vllm serve/ {s += $1} END {printf "%.1f", s/2^20}')
       echo "$(date +%T) gpu_used_GiB ${gpu}host_rss_GiB ${rss}" >> "${LOG}/mem.txt"
     done ) &
