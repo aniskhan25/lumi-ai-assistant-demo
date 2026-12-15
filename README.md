@@ -8,7 +8,7 @@ settings measured.
 
 1. **Clone** (on LUMI):
    ```bash
-   git clone --branch prod/deepseek-v41-vllm030 --single-branch \
+   git clone --branch prod/deepseek-v41-gfx90a --single-branch \
        https://github.com/aniskhan25/lumi-ai-assistant-demo.git dsv41 && cd dsv41
    ```
 2. **Get the model** (~475 GiB) onto `/flash`, which loads faster than `/scratch`. For
@@ -119,5 +119,5 @@ derived image.
 - gfx90a (MI250X) with this container only.
 - DSpark is the only speculative method.
 
-Development history, measurements and tests: branch `exp/deepseek-v41-vllm030`
-(0.26: `exp/deepseek-v41-gfx90a`).
+Development history, measurements and tests: branch `exp/deepseek-v41-gfx90a`. The last
+vLLM 0.26 (LAIF 20261028) version of this branch is commit 1dfa419.
