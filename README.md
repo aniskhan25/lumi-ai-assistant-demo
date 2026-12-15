@@ -1,30 +1,30 @@
 # DeepSeek-V4.1-Flash on LUMI-G
 
 A vLLM plugin (pip wheel) that serves `deepseek-ai/DeepSeek-V4.1-Flash` on one LUMI-G node
-(8 × MI250X GCDs) in LAIF's `lumi-multitorch` container (vLLM 0.26.0), with the fastest
+(8 × MI250X GCDs) in LAIF's `lumi-multitorch` container (vLLM 0.30.0), with the fastest
 settings measured.
 
 ## Serve it
 
 1. **Clone** (on LUMI):
    ```bash
-   git clone --branch prod/deepseek-v41-gfx90a --single-branch \
+   git clone --branch prod/deepseek-v41-vllm030 --single-branch \
        https://github.com/aniskhan25/lumi-ai-assistant-demo.git dsv41 && cd dsv41
    ```
 2. **Get the model** (~475 GiB) onto `/flash`, which loads faster than `/scratch`. For
    example:
    ```bash
-   BASE=/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif
+   BASE=/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif
    singularity exec $BASE hf download deepseek-ai/DeepSeek-V4.1-Flash \
        --local-dir /flash/<project>/$USER/DeepSeek-V4.1-Flash
    ```
 3. **Set your project** in `#SBATCH --account` of `build.sh` and `serve.sh`.
-4. **Build the image** once (54 min, 10.3 GB): `sbatch build.sh` → `lumi-dsv41.sif`.
+4. **Build the image** once (30 min, 6.5 GB): `sbatch build.sh` → `lumi-dsv41.sif`.
 5. **Start the server:**
    ```bash
    MODEL=/flash/<project>/$USER/DeepSeek-V4.1-Flash sbatch serve.sh
    ```
-   It is ready after ~9 minutes, when `dsv41-serve-<jobid>.out` shows
+   It is ready after ~11 minutes, when `dsv41-serve-<jobid>.out` shows
    `Application startup complete`. `squeue --me` shows the node.
 6. **Use it** from your laptop through a tunnel:
    ```bash
@@ -55,21 +55,23 @@ settings measured.
 
 | workload | result |
 |---|---|
-| decode, 1k-token prompts | 62 / 682 / 917 output tok/s at 1 / 32 / 64 users |
-| agentic: 32 conversations resending 8–30k-token contexts¹ | 171–174 output tok/s, 87 % of prompt tokens from the cache, median time to first token 3.1–7.3 s |
+| decode, 1k-token prompts | 83 / 771 / 978 output tok/s at 1 / 32 / 64 users |
+| agentic: 32 conversations resending 8–32k-token contexts | 164 output tok/s, 87 % of prompt tokens from the cache, median time to first token 4.4–9.6 s, 0 errors (168 at `--max-model-len 32768`¹) |
 | resent 17k-token context¹ | first token in ~0.2 s, against 4.5 s uncached |
-| cold prefill, one request | time to first token 1.2 / 3.8 / 7 / 15 / 30 s at 4k / 16k / 31k / 62k / 114k tokens |
+| cold prefill, one request | time to first token 1.1 / 3.9 / 7.2 / 15.2 / 31.3 s at 4k / 16k / 31k / 62k / 114k tokens |
 | long-context retrieval | needles found 9/9 at ~31k / 62k / 114k tokens, 10 / 50 / 90 % depth |
-| accuracy | GSM8K 98.5–99 % (200 questions), no out-of-memory errors |
-| KV cache | 3.2M tokens, room for 24 requests at the full 131k |
+| accuracy | GSM8K 99 % (200 questions), no out-of-memory errors |
+| KV cache | 4.33M tokens, room for 33 requests at the full 131k |
 
-¹ At `--max-model-len 32768`. The resent-context row and the prefill times below 31k come
-from the development branch, with the same kernels.
+¹ The 32k agentic figure, the resent-context row and the prefill times below 31k come from
+the development branch, with the same kernels; everything else is this image with
+`serve.sh` unchanged (job 24515232). A 135-minute run with 64 conversations held 165 tok/s
+with no errors.
 
 ## Tuning
 
-- **Many short sessions:** `--max-model-len 32768`. Decode is 2.6 / 3.3 % faster at
-  32 / 64 users (700 / 948 tok/s), because the decode indexer's score buffer is sized by
+- **Many short sessions:** `--max-model-len 32768`. Decode is 2.7 / 3.5 % faster at
+  32 / 64 users (802 / 1068 tok/s), because the decode indexer's score buffer is sized by
   the limit, not the actual context.
 - **Interactive agents:** `--max-num-batched-tokens 8192` roughly halves time to first
   token under load; tokens stream 10–20 % slower.
@@ -87,21 +89,26 @@ counts as output. The model supports up to 1M tokens (YaRN ×16 over a 64k train
 
 ## What the plugin does
 
-vLLM 0.26 has DeepSeek-V4 but not V4.1, and its ROCm path needs aiter or TileLang kernels
-that do not run correctly on gfx90a. The plugin:
+vLLM 0.30's built-in V4.1 is older than the model code this plugin carries, and its ROCm
+path needs aiter or TileLang kernels that do not run correctly on gfx90a (LAIF's image has
+no aiter). The plugin:
 
-- **loads upstream's V4.1 model code** (`lumi_dsv41/vendor`) into 0.26;
+- **loads upstream's V4.1 model code** (`lumi_dsv41/vendor`) into 0.30;
 - **adds the missing gfx90a kernels** in Triton: sparse-attention decode, indexer logits,
   mHC and the query RoPE;
 - **speeds up the dense layers and communication:** block-FP8 dense layers as bf16 GEMMs
   (no FP8 units on gfx90a), a coherent custom all-reduce, tuned MoE tiles;
 - **fixes two upstream gfx90a bugs** (decode inverse RoPE, the tiled indexer-cache read)
   and guards the MoE router against NaN padding rows;
+- **trims 0.30's start-up and memory:** one OpenMP thread while loading (0.30's default of
+  14 makes weight loading from Lustre 5.6× slower), and no decode workspace for aiter's
+  kernel, which gfx90a does not run (6 GiB a GCD at 131k; dropping it nearly doubles the KV
+  cache);
 - **enables** prefix caching without replay, the DSpark drafter and the balanced expert
   placement.
 
 The wheel can also be installed with `pip install --no-deps` into any environment with
-LAIF's vLLM 0.26.0. It must go into a real site-packages directory, where
+LAIF's vLLM 0.30.0. It must go into a real site-packages directory, where
 `lumi_dsv41.pth` starts the plugin with Python. LAIF's image is read-only, hence the
 derived image.
 
@@ -112,4 +119,5 @@ derived image.
 - gfx90a (MI250X) with this container only.
 - DSpark is the only speculative method.
 
-Development history, measurements and tests: branch `exp/deepseek-v41-gfx90a`.
+Development history, measurements and tests: branch `exp/deepseek-v41-vllm030`
+(0.26: `exp/deepseek-v41-gfx90a`).
