@@ -27,6 +27,10 @@ from vllm.model_executor.layers.quantization.utils.mxfp4_utils import _swizzle_m
 
 mo = importlib.import_module(g.matmul_ogs.__module__)
 of = importlib.import_module(mo.__name__.rsplit(".", 1)[0] + ".matmul_ogs_details.opt_flags")
+if os.environ.get("VLLM_ML4_MX_SPLIT_K") == "1":  # vLLM 0.30: split-K for MXFP4 gate/up
+    from lumi_ml4.moe_small import allow_mx_split_k
+
+    allow_mx_split_k(mo)
 FlexCtx, PrecisionConfig, matmul_ogs = mo.FlexCtx, mo.PrecisionConfig, mo.matmul_ogs
 
 dev = "cuda"

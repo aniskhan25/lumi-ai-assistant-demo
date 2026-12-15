@@ -48,6 +48,30 @@ def _pick(table, tokens):
     return None
 
 
+_MX_GATE = "can_use_split_k = scatter_indx is None and not x_has_mx and not w_has_mx"
+
+
+def allow_mx_split_k(mo):
+    """vLLM 0.30's triton_kernels (mo: its matmul_ogs module) turns split-K off for MX
+    weights. Its split-K path reduces fp32 partials after the kernel, whatever the weight
+    format, and 0.26 allowed it for MXFP4. Re-define matmul_ogs without the weight half of
+    the gate; the scatter (down) GEMM stays without split-K (asserted later in 0.30)."""
+    import inspect
+
+    if getattr(mo.matmul_ogs, "_lumi_mx_split_k", False):
+        return mo.matmul_ogs
+    src = inspect.getsource(mo.matmul_ogs)
+    if src.count(_MX_GATE) != 1:
+        raise RuntimeError("lumi_ml4: matmul_ogs split-K gate not found")
+    scope = {}
+    exec(compile(src.replace(_MX_GATE, "can_use_split_k = scatter_indx is None and not x_has_mx"),
+                 inspect.getsourcefile(mo), "exec"), mo.__dict__, scope)
+    fn = scope["matmul_ogs"]
+    fn._lumi_mx_split_k = True
+    mo.matmul_ogs = fn
+    return fn
+
+
 def install() -> None:
     if os.environ.get("VLLM_ML4_MOE_TILES", "1") == "0":
         return
@@ -57,9 +81,11 @@ def install() -> None:
 
     if not isinstance(m.pack_bitmatrix, _PackBitmatrix):
         m.pack_bitmatrix = _PackBitmatrix(m.pack_bitmatrix)
-    stock = m.matmul_ogs
-    if getattr(stock, "_lumi", False):
+    if getattr(m.matmul_ogs, "_lumi", False):
         return
+    if os.environ.get("VLLM_ML4_MX_SPLIT_K", "0") == "1":
+        m.matmul_ogs = allow_mx_split_k(importlib.import_module(m.matmul_ogs.__module__))
+    stock = m.matmul_ogs
     pkg = stock.__module__.rsplit(".", 1)[0]  # vLLM's (aliased) triton_kernels
     of = importlib.import_module(pkg + ".matmul_ogs_details.opt_flags")
 
