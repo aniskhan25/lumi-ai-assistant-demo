@@ -1,0 +1,19 @@
+Bootstrap: localimage
+From: {{ BASE }}
+
+# LAIF's lumi-multitorch image (LAIF 20261203: vLLM 0.30.0) with the lumi_ml4 wheel
+# installed into /opt/venv. Built by build.sh: singularity build --build-arg BASE=... --build-arg WHEEL=...
+
+%files
+    {{ WHEEL }} /opt/lumi-ml4-wheel/
+
+%post
+    # Not /tmp: unprivileged (proot) builds run %post with the host's /tmp mounted over it.
+    /opt/venv/bin/python -m pip install --no-deps --no-index --no-cache-dir /opt/lumi-ml4-wheel/lumi_ml4-*.whl
+    rm -rf /opt/lumi-ml4-wheel
+    # The .pth file must load the module loader at start-up, without importing vllm.
+    /opt/venv/bin/python -c "import sys; assert 'lumi_ml4.loader' in sys.modules"
+
+%labels
+    org.lumi.ml4.plugin lumi-ml4
+    org.lumi.ml4.base {{ BASE }}

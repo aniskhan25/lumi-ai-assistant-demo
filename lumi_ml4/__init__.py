@@ -1,5 +1,5 @@
-"""vLLM 0.26 plugin: Mistral Large 4 (upstream AMD path, language model only) on LUMI-G
-(MI250X, gfx90a).
+"""vLLM 0.30 plugin (LAIF 20261203): Mistral Large 4 (upstream AMD path, language model
+only) on LUMI-G (MI250X, gfx90a).
 
 lumi_ml4.pth (or PYTHONPATH + sitecustomize in development) installs the module loader
 (loader.py) at interpreter start, so the vendored upstream modules (vendor/) resolve in
@@ -70,7 +70,7 @@ def _config_class(model_configs):
                                           "supported upstream (use TP + EP)")
             spec = vllm_config.speculative_config
             if spec is not None:
-                raise NotImplementedError("Mistral Large 4 on vLLM 0.26: DSpark is not "
-                                          "ported yet (phase 3)")
+                raise NotImplementedError("Mistral Large 4 on gfx90a (lumi_ml4): "
+                                          "speculative decoding (DSpark) is not ported")
 
     return MistralLarge4ForCausalLMConfig

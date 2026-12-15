@@ -1,2 +1,0 @@
-[vllm.general_plugins]
-lumi_ml4 = lumi_ml4:register
