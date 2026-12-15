@@ -10,7 +10,10 @@ only.
 > kernel tests, tiny model eager and graphs, bf16 and FP8 cache, KV sharing bound. Three
 > 0.30 fixes: indexer has no `skip_topk_buffer_clear`; triton_kernels refuses split-K for
 > MXFP4 weights (moe_small drops it, keeps block_n); model runner v2 KV sharing for
-> MLAAttention. Next: 2-node serve, GSM8K, needles, then speed vs the 0.26 numbers below.
+> MLAAttention. **2-node serve passes too** (job 24336644, graphs, util 0.90): smoke
+> 12/12, GSM8K 95 % of 200, needles 6/6 at 16k and 31k (TTFT 8.6 / 18 s), ready in 443 s
+> with `OMP_NUM_THREADS=1`. 15.2 / 208 / 330 tok/s at 1 / 32 / 64 users (1k:512), -18 / -6
+> / -7 % vs 0.26: most likely the split-K tiles 0.30 refuses for MXFP4. Next: recover them.
 >
 > **Status on 0.26 (2026-12-08): phase 3 in progress; graphs, util 0.90 and MoE tiles: 18.5 / 222 / 356 tok/s at 1 / 32 / 64 users.** Mistral Large 4
 > (Quark MXFP4) serves on 16 GCDs with TP16 + EP and PIECEWISE graphs (async scheduling
