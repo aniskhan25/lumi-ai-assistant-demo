@@ -19,6 +19,9 @@ only.
 > the MoE layer now turns that path off (bf16 linear + cast, as on 0.26). Not split-K: the
 > down GEMM's best 0.30 tile is split_k 1 already, and MXFP4 gate/up split-K
 > (`VLLM_ML4_MX_SPLIT_K=1`, off) gains only 3-7 % on that kernel (job 24511347).
+> Async scheduling with graphs still deadlocks the 2-node server on 0.30 (job 24515527):
+> smoke 12/12, then under 64 concurrent GSM8K requests the engine's `sample_tokens` RPC
+> timed out after 5 min; `--no-async-scheduling` stays.
 >
 > **Status on 0.26 (2026-12-08): phase 3 in progress; graphs, util 0.90 and MoE tiles: 18.5 / 222 / 356 tok/s at 1 / 32 / 64 users.** Mistral Large 4
 > (Quark MXFP4) serves on 16 GCDs with TP16 + EP and PIECEWISE graphs (async scheduling
