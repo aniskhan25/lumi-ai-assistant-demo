@@ -391,10 +391,22 @@ def _decode_rows_bound(module) -> None:
     config in the
     profiling forward: the bound falls back to max_num_batched_tokens and gfx90a's
     [heads, rows, max_model_len] fp32 reservation becomes 32 GiB (8192 rows, 32k context)
-    instead of 128 MiB. Use the limits captured when the model was built."""
+    instead of 128 MiB. Use the limits captured when the model was built.
+
+    The [heads, rows, max_model_len] reservation is for aiter's stage-1 kernel only. With
+    _paged_logits_triton serving decode (no aiter), nothing reads it: the Triton kernel
+    allocates its own [rows, max_model_len] output. vLLM 0.30 keeps the reservation resident
+    from model build on, 6 GiB a GCD at --max-model-len 131072 (32 heads x 384 rows), which
+    cut the KV pool to 2.26M tokens. Reserve nothing then."""
     stock = module._max_decode_logits_rows
+    triton_logits = not (module._ON_GFX942 or module._ON_GFX950)
 
     def _max_decode_logits_rows(num_batched_tokens: int) -> int:
+        if triton_logits:
+            from vllm._aiter_ops import rocm_aiter_ops
+
+            if not rocm_aiter_ops.is_enabled():
+                return 0
         if SERVING_LIMITS is None:
             return stock(num_batched_tokens)
         max_num_seqs, num_spec = SERVING_LIMITS
