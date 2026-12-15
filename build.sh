@@ -6,7 +6,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=64G
-#SBATCH --time=02:00:00
+#SBATCH --time=04:00:00
 #SBATCH --output=dsv41-build-%j.out
 # Build the plugin wheel and the serving image (LAIF lumi-multitorch + the wheel).
 # Usage (from the repository root): sbatch build.sh   ->  dist/*.whl, lumi-dsv41.sif
