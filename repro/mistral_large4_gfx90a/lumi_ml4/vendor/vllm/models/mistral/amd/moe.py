@@ -38,6 +38,10 @@ class MistralMoE(nn.Module):
             out_dtype=torch.float32,
             prefix=f"{prefix}.gate",
         )
+        # lumi_ml4, gfx90a: vLLM 0.30 also takes GateLinear's torch.mm(out_dtype=fp32) path
+        # on ROCm, a hipBLASLt kernel of ~155 us at one token (job 24511494: +11 ms a
+        # decode step). The bf16 linear (wvSplitK) + cast, 0.26's path, is a few us.
+        self.gate.allow_cublas_router_gemm = False
         self.shared_experts = (
             MistralMLP(
                 config.hidden_size,
