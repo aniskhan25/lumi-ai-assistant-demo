@@ -28,8 +28,10 @@ module load Local-LAIF lumi-aif-singularity-bindings
 export HIP_VISIBLE_DEVICES="${ROCR_VISIBLE_DEVICES}"
 export VLLM_USE_V2_MODEL_RUNNER=1        # required: Engram state lives in Model Runner V2
 export VLLM_USE_BREAKABLE_CUDAGRAPH=1    # CUDA graphs around the plugin's attention breaks
-export AMDGCN_USE_BUFFER_OPS=0           # skips a Triton 3.6 AMD pass that fails on the fused q/kv RMSNorm kernel
+export AMDGCN_USE_BUFFER_OPS=0           # skips a Triton AMD pass that fails on the fused q/kv RMSNorm kernel
 export VLLM_CACHE_ROOT="${VLLM_CACHE_ROOT:-/scratch/${SLURM_JOB_ACCOUNT}/${USER}/vllm-cache}"
+# Triton's compile cache off $HOME (100k-file quota; the kernels fill it), one per image.
+export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-/scratch/${SLURM_JOB_ACCOUNT}/${USER}/triton-cache-lumi-dsv41-laif20261203}"
 export MIOPEN_CUSTOM_CACHE_DIR="/tmp/miopen-cache-${USER}" MIOPEN_USER_DB_PATH="/tmp/miopen-config-${USER}"
 # A private /dev/shm: on shared nodes another job's epilog can wipe the node-wide one,
 # which kills vLLM's shared-memory broadcast.
@@ -43,5 +45,5 @@ exec singularity exec -B "${SHM}:/dev/shm" "${IMAGE}" \
     --moe-backend triton_unfused \
     --compilation-config '{"cudagraph_mode":"PIECEWISE"}' \
     --speculative-config '{"method":"dspark","num_speculative_tokens":5}' \
-    --enable-prompt-tokens-details \
+    --enable-prefix-caching --enable-prompt-tokens-details \
     "$@"

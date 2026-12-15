@@ -190,6 +190,13 @@ def num_splits(num_queries: int, has_extra: bool) -> int:
 
 # Extra AMD launch options for the partial kernel (waves_per_eu, matrix_instr_nonkdim, kpack).
 LAUNCH_KW: dict = {}
+# Top-k layers from 96 queries (DSpark verify batches at 16+ users). On Triton 3.6 (LAIF
+# 20261028) the defaults were within 2 % of the best launch options (job 23993861); on
+# Triton 3.7.1 (LAIF 20261203) they are 1.28-1.32x slower than waves_per_eu 2 with the
+# 16-wide MFMA: 352 -> 276 us at 96 queries, 628 -> 486 at 192, 1159 -> 878 at 384 (the
+# 0.26 figure was 873), same output (test_sparse_decode.py section 4, dev job 24309326).
+# SWA layers and smaller batches: already best.
+LAUNCH_KW_TOPK_LARGE: dict = {"waves_per_eu": 2, "matrix_instr_nonkdim": 16}
 
 
 def sparse_decode(q, main_cache, main_indices, main_indptr, scale, attn_sink,
@@ -209,6 +216,8 @@ def sparse_decode(q, main_cache, main_indices, main_indptr, scale, attn_sink,
     if not has_extra:
         extra_cache, extra_indices, extra_indptr = main_cache, main_indices, main_indptr
     S = splits or num_splits(B, has_extra)
+    if launch_kw is None:
+        launch_kw = LAUNCH_KW_TOPK_LARGE if has_extra and B >= 96 else LAUNCH_KW
     BH = 16
     pm = torch.empty(B * S * BH, device=q.device, dtype=torch.float32)
     pl = torch.empty_like(pm)
@@ -220,7 +229,7 @@ def sparse_decode(q, main_cache, main_indices, main_indptr, scale, attn_sink,
         main_cache.shape[1], extra_cache.shape[1], main_cache.stride(0), extra_cache.stride(0),
         scale, H, NUM_SPLITS=S, BLOCK_H=BH, BLOCK_K=block_k, HAS_EXTRA=has_extra,
         IS_FNUZ=is_fnuz, NUM_STAGES=num_stages, DEQ=deq, num_warps=num_warps,
-        **(LAUNCH_KW if launch_kw is None else launch_kw),
+        **launch_kw,
     )
     sink = attn_sink if attn_sink is not None else pm
     _reduce_kernel[(B, H)](

@@ -4,11 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lumi-dsv41"
-version = "0.1.0"
-description = "vLLM 0.26 plugin: DeepSeek-V4.1-Flash on LUMI-G (MI250X, gfx90a)"
+version = "0.2.0"
+description = "vLLM 0.30 plugin: DeepSeek-V4.1-Flash on LUMI-G (MI250X, gfx90a)"
 readme = "README.md"
 requires-python = ">=3.12"
-# vLLM 0.26, torch and Triton come from LAIF's lumi-multitorch container: declaring them
+# vLLM 0.30, torch and Triton come from LAIF's lumi-multitorch container: declaring them
 # would let pip replace the container's builds.
 dependencies = []
 

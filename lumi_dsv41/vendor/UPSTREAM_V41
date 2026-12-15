@@ -40,8 +40,6 @@ vllm/model_executor/kernels/attention/dsa/fused_mqa_topk.py
 vllm/model_executor/kernels/attention/dsa/sparse_mqa_logits.py
 vllm/model_executor/layers/indexer_topk.py
 vllm/model_executor/layers/sparse_mqa_indexer.py
-vllm/models/common/ops/__init__.py
-vllm/models/common/ops/fused_qk_rmsnorm.py
 vllm/models/common/ops/sequence_parallel.py
 vllm/models/deepseek_v4/common/grouped_wo_a.py
 vllm/models/deepseek_v4/common/spec_decode.py
@@ -51,12 +49,9 @@ vllm/model_executor/warmup/jit_warmup.py
 vllm/model_executor/warmup/jit_warmup_triton_helper.py
 vllm/transformers_utils/deepseek_v4_utils.py
 vllm/transformers_utils/configs/deepseek_v41.py
-vllm/models/common/__init__.py
-vllm/v1/kv_cache_layout.py
 vllm/config/engram.py
 
 [SHADOW]
-vllm/model_executor/kernels/mhc/torch.py
 vllm/model_executor/kernels/mhc/triton.py
 vllm/model_executor/layers/mhc.py
 vllm/model_executor/layers/sparse_attn_indexer.py
@@ -65,7 +60,6 @@ vllm/models/deepseek_v4/common/ops/cache_utils.py
 vllm/models/deepseek_v4/common/ops/fused_compress_quant_cache.py
 vllm/models/deepseek_v4/common/ops/fused_indexer_q.py
 vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py
-vllm/models/deepseek_v4/common/ops/save_partial_states.py
 vllm/models/deepseek_v4/compressor.py
 vllm/v1/attention/backends/mla/compressor_utils.py
 vllm/v1/attention/backends/mla/indexer.py
@@ -77,13 +71,9 @@ vllm/v1/attention/ops/rocm_aiter_mla_sparse.py
 [GRAFT]
 vllm/config/multimodal.py
 vllm/config/utils.py
-vllm/distributed/device_communicators/shm_broadcast.py
 vllm/distributed/kv_transfer/kv_connector/utils.py
-vllm/forward_context.py
-vllm/model_executor/layers/fusion/quant_activation.py
 vllm/model_executor/layers/quantization/utils/fp8_utils.py
 vllm/model_executor/model_loader/weight_utils.py
-vllm/platforms/rocm.py
 vllm/utils/cpu_resource_utils.py
 vllm/utils/deep_gemm.py
 vllm/v1/attention/backend.py

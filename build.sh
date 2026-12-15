@@ -13,7 +13,7 @@
 set -euo pipefail
 
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
-BASE="${BASE:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t211-20261028_090706/lumi-multitorch-full-u24r72f21m50t211-20261028_090706.sif}"
+BASE="${BASE:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 IMAGE="${IMAGE:-${REPO}/lumi-dsv41.sif}"
 cd "${REPO}"
 

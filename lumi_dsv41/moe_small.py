@@ -68,6 +68,14 @@ def install() -> None:
         of._opt_flags_constraints = {**saved, **cons}
         try:
             return stock(x, w, bias, routing_data, gather_indx, scatter_indx, **kw)
+        except getattr(of, "InapplicableConstraint", ()):
+            # Newer triton_kernels (vLLM 0.30, LAIF 20261203) refuse split_k > 1 for MX
+            # weights or a fused scatter (matmul_ogs: can_use_split_k); 0.26's took it.
+            # Keep the tile width, drop the split (V4.1 full run, job 24312761).
+            if cons.get("split_k", 1) <= 1:
+                raise
+            of._opt_flags_constraints = {**saved, **cons, "split_k": 1}
+            return stock(x, w, bias, routing_data, gather_indx, scatter_indx, **kw)
         finally:
             of._opt_flags_constraints = saved
 
