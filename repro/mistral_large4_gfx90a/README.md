@@ -12,8 +12,13 @@ only.
 > MXFP4 weights (moe_small drops it, keeps block_n); model runner v2 KV sharing for
 > MLAAttention. **2-node serve passes too** (job 24336644, graphs, util 0.90): smoke
 > 12/12, GSM8K 95 % of 200, needles 6/6 at 16k and 31k (TTFT 8.6 / 18 s), ready in 443 s
-> with `OMP_NUM_THREADS=1`. 15.2 / 208 / 330 tok/s at 1 / 32 / 64 users (1k:512), -18 / -6
-> / -7 % vs 0.26: most likely the split-K tiles 0.30 refuses for MXFP4. Next: recover them.
+> with `OMP_NUM_THREADS=1`. **Speed matches 0.26: 18.2 / 218 / 348 tok/s** at 1 / 32 / 64
+> users (job 24511909, GSM8K 95 %; 0.26: 18.5 / 222 / 356). Before that, 15.2 / 208 / 330:
+> 0.30 also sends GateLinear's fp32 router logits through `torch.mm(out_dtype=fp32)` on
+> ROCm, a hipBLASLt kernel of ~155 us at one token, +11 ms a step (profile job 24511494);
+> the MoE layer now turns that path off (bf16 linear + cast, as on 0.26). Not split-K: the
+> down GEMM's best 0.30 tile is split_k 1 already, and MXFP4 gate/up split-K
+> (`VLLM_ML4_MX_SPLIT_K=1`, off) gains only 3-7 % on that kernel (job 24511347).
 >
 > **Status on 0.26 (2026-12-08): phase 3 in progress; graphs, util 0.90 and MoE tiles: 18.5 / 222 / 356 tok/s at 1 / 32 / 64 users.** Mistral Large 4
 > (Quark MXFP4) serves on 16 GCDs with TP16 + EP and PIECEWISE graphs (async scheduling
