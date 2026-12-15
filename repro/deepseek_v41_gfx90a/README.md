@@ -31,13 +31,19 @@ port work and before downloading its 475 GiB.
 > GSM8K 99 %, no OOM; decode 84 / 776 / 976 out tok/s at 1 / 32 / 64 (0.26 at 128k: 62 /
 > 682 / 917).**
 >
-> **Open on 0.30 (not blocking at 32k):** the KV pool at 128k is 2.26M tokens against 3.22M
-> on 0.26 (-30 %): weights + non-torch memory is 41.5 GiB per GCD at 32k and 46.0 at 128k
-> (0.26: 38.9), CUDA graphs 5.5-5.8 GiB (0.26: 4.0), so ~2.6 GiB fixed plus ~4.5 GiB that
-> scales with max_model_len (a resident [rows, max_model_len] buffer is the suspect). Host
-> RSS is 324 GiB against 228 on 0.26: each worker holds ~12.5 GiB more anonymous memory in
-> ~3,400 mappings of 2-64 MB (allocator blocks; the Engram tables are unchanged at 2 x
-> 11.8 GiB). Constant after start-up, so not a leak; 161 GiB of the node stays available.
+> **Status (2026-12-15): KV pool fixed.** The decode-logits workspace reserved [32 heads,
+> 384 rows, max_model_len] fp32 for aiter's stage-1 kernel, which gfx90a never runs (the
+> plugin's Triton kernel allocates its own [rows, max_model_len] output); 0.30 keeps
+> workspace reservations resident from model build on, 6 GiB a GCD at 128k and 1.5 GiB at
+> 32k. With none reserved (`_decode_rows_bound`): KV pool **4.33M tokens at 128k** (from
+> 2.26M; 0.26: 3.22M) and **2.39M at 32k** (from 2.05M; 0.26: 2.24M); needles 9/9, cold TTFT
+> 7.2 / 15.2 / 31.3 s, GSM8K 98 %, no OOM; decode 81 / 781 / 1031 out tok/s at 1 / 32 / 64 at
+> 128k (job 24511630) and 73.7 / 543 / 802 / 1068 at 1 / 16 / 32 / 64 at 32k (job 24511631).
+>
+> **Open on 0.30:** host RSS is 324 GiB against 228 on 0.26: each worker holds ~12.5 GiB
+> more anonymous memory in ~3,400 mappings of 2-64 MB (allocator blocks; the Engram tables
+> are unchanged at 2 x 11.8 GiB). Constant after start-up, so not a leak; 161 GiB of the
+> node stays available.
 >
 > **Status (2026-11-25, later): balanced expert placement (`EXPERT_PLACEMENT=1`, from
 > measured router counts): agentic load 175 output tok/s at 32 conversations against 168
