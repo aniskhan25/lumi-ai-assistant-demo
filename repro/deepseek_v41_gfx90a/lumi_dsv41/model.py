@@ -48,6 +48,14 @@ def _moe_fields() -> None:
             self.n_shared_experts = config.n_shared_experts
         if not hasattr(self, "use_mega_moe"):
             self.use_mega_moe = False
+        # 0.30's GateLinear takes torch.mm(x, W.T, out_dtype=fp32) on ROCm too: a hipBLASLt
+        # kernel of 67-126 us a call on gfx90a for V4.1's [M, 5120] x [384, 5120]^T, against
+        # 7.5-38 us for 0.26's bf16 linear + cast (ML4 team, job 24512597). Keep 0.26's path.
+        # DSV41_ROUTER_FP32=1 keeps 0.30's.
+        gate = getattr(self, "gate", None)
+        if (gate is not None and hasattr(gate, "allow_cublas_router_gemm")
+                and os.environ.get("DSV41_ROUTER_FP32") != "1"):
+            gate.allow_cublas_router_gemm = False
 
     cls.__init__ = __init__
     cls._lumi_dsv41 = True
