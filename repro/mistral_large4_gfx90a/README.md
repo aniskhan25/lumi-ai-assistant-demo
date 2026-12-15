@@ -409,7 +409,11 @@ Go. The port is about as large as V4.1's, but a different kind of work:
    tiles. Next: async scheduling back (the 30 ms host gap at 32 users), DSpark, sparse
    kernel launch options at top-k 2048, prefix caching, max-num-seqs. TP8 × PP2 needs
    pipeline parallelism, which the upstream model does not support.
-4. `prod/mistral-large4-gfx90a`: the `lumi-ml4` wheel, image and 2-node `serve.sh`.
+4. ✅ `prod/mistral-large4-gfx90a` (vLLM 0.30): the `lumi-ml4` wheel, image (27 min,
+   6.1 GB) and 2-node `serve.sh` at `--max-model-len 131072`. Checked through the image
+   with `validate_prod.sh` (job 24516657): smoke 12/12, GSM8K 94 %, needles 12/12 at
+   16k–114k (TTFT 97 s at 114k), 18.0 / 212 / 334 tok/s at 1 / 32 / 64 users, 186k KV
+   tokens, ready in 8 min.
 
 ## Files
 
