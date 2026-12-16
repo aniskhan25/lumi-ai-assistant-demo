@@ -40,6 +40,23 @@ port work and before downloading its 475 GiB.
 > 7.2 / 15.2 / 31.3 s, GSM8K 98 %, no OOM; decode 81 / 781 / 1031 out tok/s at 1 / 32 / 64 at
 > 128k (job 24511630) and 73.7 / 543 / 802 / 1068 at 1 / 16 / 32 / 64 at 32k (job 24511631).
 >
+> **Router GEMM (2026-12-16, from the ML4 port).** 0.30's `GateLinear` sends the fp32-out
+> router through `torch.mm(..., out_dtype=fp32)` on ROCm too, a hipBLASLt kernel of 67-126 us
+> a call for 5120 -> 384 against 7.5-38 us for 0.26's bf16 linear + cast (ML4 job 24512597,
+> eager). `model.py` sets `gate.allow_cublas_router_gemm = False` (`DSV41_ROUTER_FP32=1`
+> keeps 0.30's). Two pairs, fix vs control on separate nodes at the same time, out tok/s
+> (median step ms) at 1 / 16 / 32 / 64 users:
+>
+> | pair | fix | 0.30 path |
+> |---|---|---|
+> | 24522007 / 08 | 70.8 / 572.9 / 827.6 / 1053.4 (46.2 / 80.0 / 105.9 / 174.5) | 75.6 / 525.2 / 810.7 / 1055.8 (44.9 / 84.2 / 109.1 / 176.0) |
+> | 24548409 / 10 | 72.4 / 562.2 / 819.9 / 1090.8 (45.2 / 80.9 / 105.5 / 170.8) | 73.2 / 517.4 / 807.7 / 1041.7 (46.5 / 84.5 / 109.4 / 178.1) |
+>
+> Steps 3.6-5 % shorter at 16-64 users in both pairs, nothing at 1 (4 prompts, noisy);
+> DSpark acceptance ~3.7-3.8 in all four; GSM8K 97.5 / 97.5 and 99 / 99 %. Under CUDA graphs
+> the saving is below the eager estimate (~2.5 ms a step at 1 user), presumably because
+> graph replay drops hipBLASLt's host overhead. Adopted.
+>
 > **Open on 0.30:** host RSS is 324 GiB against 228 on 0.26: each worker holds ~12.5 GiB
 > more anonymous memory in ~3,400 mappings of 2-64 MB (allocator blocks; the Engram tables
 > are unchanged at 2 x 11.8 GiB). Constant after start-up, so not a leak; 161 GiB of the
