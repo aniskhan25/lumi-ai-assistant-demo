@@ -57,6 +57,18 @@ port work and before downloading its 475 GiB.
 > the saving is below the eager estimate (~2.5 ms a step at 1 user), presumably because
 > graph replay drops hipBLASLt's host overhead. Adopted.
 >
+> **Tool calls and reasoning (2026-12-16).** vLLM 0.30 has V4.1's prompt encoder (picked by
+> architecture: `tokenizer_mode=deepseek_v41`) and `deepseek_v41` tool and reasoning parsers;
+> serve with `--enable-auto-tool-choice --tool-call-parser deepseek_v41 --reasoning-parser
+> deepseek_v41` (`submit_best.sh tools`). Its encoder renders the same prompts as the model
+> card's `encoding/encoding.py` except the reasoning-effort budget of the named levels: low /
+> high (the default) / max are 25 / 50 / 100 in 0.30, 50 / 75 / 100 in the card; the plugin
+> sets the card's (`_effort_mapping`). `tool_call_check.py`, streamed and not (job 24555878):
+> tool call with JSON arguments, parallel calls, the answer after a tool result,
+> `tool_choice` required and named, reasoning out of `content`, thinking off, budgets
+> 75 / 50 / 75 / 100 / 30 for default / low / high / max / 30: 19/19, parallel 2/2; GSM8K
+> 98.5 % with the parsers on.
+>
 > **Open on 0.30:** host RSS is 324 GiB against 228 on 0.26: each worker holds ~12.5 GiB
 > more anonymous memory in ~3,400 mappings of 2-64 MB (allocator blocks; the Engram tables
 > are unchanged at 2 x 11.8 GiB). Constant after start-up, so not a leak; 161 GiB of the
