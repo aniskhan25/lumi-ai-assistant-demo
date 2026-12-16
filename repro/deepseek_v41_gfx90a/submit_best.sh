@@ -9,7 +9,7 @@
 # branch, with its own container default). One build per allocation: a run's first requests
 # pay one-time compilation, so builds are never compared inside one job.
 set -euo pipefail
-MODE="${1:?bench|agentic|prefill|long|stability}"; shift
+MODE="${1:?bench|agentic|prefill|long|stability|tools}"; shift
 CLONE="${CLONE:-$(cd "$(dirname "$0")/../.." && pwd)}"
 cd "${CLONE}"
 set -a
@@ -31,6 +31,9 @@ case "${MODE}" in
   # memory every 5 (job 23988580).
   stability) export PROBE_GSM8K_N=200 AGENTIC=1 AGENTIC_CONVS=64 AGENT_DURATION=8400 \
                AGENT_WARMUP=300 AGENT_REPORT_EVERY=600 SAMPLE_MEM=300 TIME="${TIME:-03:15:00}" ;;
-  *) echo "mode: bench|agentic|prefill|long|stability"; exit 2 ;;
+  # Tool calls and reasoning with vLLM's V4.1 parsers (tool_call_check.py), then GSM8K.
+  tools) export PROBE_GSM8K_N=200 TOOL_CHECK=1 MORE_VLLM_ARGS="${VLLM_ARGS} --enable-auto-tool-choice \
+          --tool-call-parser deepseek_v41 --reasoning-parser deepseek_v41" TIME="${TIME:-01:00:00}" ;;
+  *) echo "mode: bench|agentic|prefill|long|stability|tools"; exit 2 ;;
 esac
 exec sbatch --time="${TIME:-02:30:00}" --job-name="dsv41-${MODE}" "$@" repro/deepseek_v41_gfx90a/run_v4_serve.sh

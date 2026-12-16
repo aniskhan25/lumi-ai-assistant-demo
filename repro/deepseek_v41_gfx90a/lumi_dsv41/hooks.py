@@ -397,7 +397,18 @@ def _expert_placement(module) -> None:
     cls.__init__ = __init__
 
 
+def _effort_mapping(module) -> None:
+    """vLLM 0.30's copy of the V4.1 prompt encoder maps reasoning_effort low / high / max to a
+    budget of 25 / 50 / 100 (and xhigh 75), with high the default; the model card's reference
+    (encoding/encoding.py next to the weights) maps them to 50 / 75 / 100, default high = 75.
+    Otherwise the two render the same prompts (enc_diff: plain, multi-turn, tools, tool
+    results, mid-conversation system; thinking and chat). Use the model card's budgets; the
+    tokenizer imports this same dict."""
+    module.REASONING_EFFORT_MAPPINGS.update({"low": 50, "high": 75, "max": 100})
+
+
 HOOKS = {name: [graft.apply] for name in graft.GRAFTS}
+HOOKS["vllm.tokenizers.deepseek_v41_encoding"] = [_effort_mapping]
 HOOKS.setdefault("vllm.config.utils", []).append(_config_replace)
 HOOKS.setdefault("vllm.v1.worker.gpu.model_runner", []).append(_gc_control)
 HOOKS.setdefault("vllm.model_executor.layers.fused_moe.routed_experts", []).extend(

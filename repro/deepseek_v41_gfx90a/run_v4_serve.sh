@@ -329,6 +329,13 @@ if [ "${LONG_CHECK:-0}" = 1 ]; then
     "http://127.0.0.1:${PORT}" dsv4 "${GSM8K}" ${LONG_LENGTHS:-} || STATUS=1
 fi
 
+# TOOL_CHECK=1: tool calls and reasoning through the API (tool_call_check.py); serve with
+# --enable-auto-tool-choice --tool-call-parser deepseek_v41 --reasoning-parser deepseek_v41
+if [ "${TOOL_CHECK:-0}" = 1 ]; then
+  "${RUN[@]}" python "${REPO}/repro/deepseek_v41_gfx90a/tool_call_check.py" \
+    "http://127.0.0.1:${PORT}" dsv4 || STATUS=1
+fi
+
 # AGENTIC=1: concurrent conversations resending a growing context (agentic_bench.py);
 # AGENTIC_CONVS (default "32 64") conversations at once, AGENT_* env for lengths and time
 if [ "${AGENTIC:-0}" = 1 ]; then
