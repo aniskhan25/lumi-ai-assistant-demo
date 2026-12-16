@@ -46,6 +46,13 @@ def _moe_fields() -> None:
             self.n_shared_experts = config.n_shared_experts
         if not hasattr(self, "use_mega_moe"):
             self.use_mega_moe = False
+        # 0.30's GateLinear takes torch.mm(x, W.T, out_dtype=fp32) on ROCm too, a hipBLASLt
+        # kernel slower than 0.26's bf16 linear + cast for V4.1's 5120 -> 384 router. Keep
+        # 0.26's path: decode steps 3.6-5 % shorter at 16-64 users, GSM8K unchanged (two
+        # paired runs, jobs 24522007/08 and 24548409/10 on exp/deepseek-v41-gfx90a).
+        gate = getattr(self, "gate", None)
+        if gate is not None and hasattr(gate, "allow_cublas_router_gemm"):
+            gate.allow_cublas_router_gemm = False
 
     cls.__init__ = __init__
     cls._lumi_dsv41 = True
