@@ -55,17 +55,17 @@ settings measured.
 
 | workload | result |
 |---|---|
-| decode, 1k-token prompts | 83 / 771 / 978 output tok/s at 1 / 32 / 64 users |
-| agentic: 32 conversations resending 8–32k-token contexts | 164 output tok/s, 87 % of prompt tokens from the cache, median time to first token 4.4–9.6 s, 0 errors (168 at `--max-model-len 32768`¹) |
+| decode, 1k-token prompts | 73 / 818 / 1066 output tok/s at 1 / 32 / 64 users (1 user: ±10 % run to run) |
+| agentic: 32 conversations resending 8–32k-token contexts | 171 output tok/s, 87 % of prompt tokens from the cache, median time to first token 4.5–8.5 s, 0 errors |
 | resent 17k-token context¹ | first token in ~0.2 s, against 4.5 s uncached |
 | cold prefill, one request | time to first token 1.1 / 3.9 / 7.2 / 15.2 / 31.3 s at 4k / 16k / 31k / 62k / 114k tokens |
 | long-context retrieval | needles found 9/9 at ~31k / 62k / 114k tokens, 10 / 50 / 90 % depth |
-| accuracy | GSM8K 99 % (200 questions), no out-of-memory errors |
+| accuracy | GSM8K 99.5 % (200 questions), no out-of-memory errors |
 | KV cache | 4.33M tokens, room for 33 requests at the full 131k |
 
-¹ The 32k agentic figure, the resent-context row and the prefill times below 31k come from
-the development branch, with the same kernels; everything else is this image with
-`serve.sh` unchanged (job 24515232). A 135-minute run with 64 conversations held 165 tok/s
+¹ The resent-context row and the prefill times below 31k come from the development branch,
+with the same kernels; everything else is this image with `serve.sh` unchanged (job
+24548981). A 135-minute run with 64 conversations held 165 tok/s
 with no errors.
 
 ## Tuning
