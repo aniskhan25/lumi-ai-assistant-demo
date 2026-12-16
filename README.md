@@ -50,6 +50,7 @@ settings measured.
 | CUDA graphs | PIECEWISE, breakable | attention and indexer run as graph breaks |
 | speculative decoding | DSpark, 5 drafts | V4.1's own drafter: 1.5–1.8× decode throughput |
 | prefix caching | on | sliding-window retention 4096, set by the plugin |
+| tool calls, reasoning | `deepseek_v41` parsers | OpenAI `tool_calls`; thinking in `reasoning`, not `content` |
 
 ## Performance (one node, natural-language prompts)
 
@@ -82,6 +83,13 @@ with no errors.
 - **Expert placement:** experts are spread over the GCDs by measured popularity (+4 % on
   agentic load, measured on GSM8K-style text). `DSV41_EXPERT_PLACEMENT=none` restores
   vLLM's default placement.
+
+**Thinking and tools.** Thinking is on by default; turn it off per request with
+`"chat_template_kwargs": {"thinking": false}`. The reasoning budget is
+`"chat_template_kwargs": {"reasoning_effort": ...}`: `low` / `high` / `max` or 1–100, default
+`high`. The plugin sets the budgets of the model card (50 / 75 / 100); vLLM 0.30's own
+encoder uses 25 / 50 / 100. Tools follow the OpenAI API, including `tool_choice`
+`required` and a named function.
 
 The prompt plus output must fit in `--max-model-len`, and with thinking on the reasoning
 counts as output. The model supports up to 1M tokens (YaRN ×16 over a 64k training window);

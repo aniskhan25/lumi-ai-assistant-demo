@@ -46,4 +46,5 @@ exec singularity exec -B "${SHM}:/dev/shm" "${IMAGE}" \
     --compilation-config '{"cudagraph_mode":"PIECEWISE"}' \
     --speculative-config '{"method":"dspark","num_speculative_tokens":5}' \
     --enable-prefix-caching --enable-prompt-tokens-details \
+    --enable-auto-tool-choice --tool-call-parser deepseek_v41 --reasoning-parser deepseek_v41 \
     "$@"
