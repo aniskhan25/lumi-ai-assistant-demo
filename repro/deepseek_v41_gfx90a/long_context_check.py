@@ -50,7 +50,10 @@ def ask(prompt: str) -> tuple[str, float, int]:
             chunk = json.loads(line[6:])
             usage = chunk.get("usage") or usage
             for choice in chunk.get("choices", []):
-                delta = choice.get("delta", {}).get("content")
+                # With --reasoning-parser the thinking arrives as reasoning, not content: take
+                # both, in order, as before the parser (64 tokens rarely reach the answer).
+                d = choice.get("delta", {})
+                delta = (d.get("reasoning") or d.get("reasoning_content") or "") + (d.get("content") or "")
                 if delta:
                     if ttft is None:
                         ttft = time.time() - t0
