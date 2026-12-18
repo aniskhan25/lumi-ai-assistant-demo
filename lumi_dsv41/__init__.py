@@ -40,7 +40,7 @@ def register() -> None:
 
     import os
 
-    # 0.30 starts workers with OMP_NUM_THREADS = CPUs / workers (14 on LUMI-G; 0.26 used 1)
+    # 0.30 starts workers with OMP_NUM_THREADS = CPUs / workers (14 on LUMI-G)
     # and drops to 1 only after loading. 14 threads copying from the memory-mapped
     # checkpoint on Lustre defeat its read-ahead: weights 998 s against 179 s with 1, the
     # two 101 GB Engram shards 6 min each against 33 s. Set here, in the API process, the
@@ -106,7 +106,7 @@ def _config_class(model_configs):
                     cache.prefix_cache_retention_interval = 4096
             # 0.30's runner warms up registered Triton kernels at start-up (upstream default
             # True); the vendored kernels register gfx950/SM100-only ones too, and the
-            # validated configuration ran without warm-up (0.26 had no registry).
+            # validated configuration runs without warm-up.
             vllm_config.kernel_config.enable_jit_warmup = False
             if not vllm_config.use_v2_model_runner:
                 # Engram reads each request's previous tokens from the model state,

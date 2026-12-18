@@ -1,6 +1,6 @@
 """vLLM's custom all-reduce on gfx90a, made coherent.
 
-vLLM 0.26 enables its custom all-reduce on ROCm only for gfx94x/95x. On gfx90a the kernels
+vLLM 0.30 enables its custom all-reduce on ROCm only for gfx94x/95x. On gfx90a the kernels
 are built and the 8 GCDs of a LUMI-G node are one XGMI hop apart, so lifting the gate makes
 tensor-parallel all-reduces 1.4-3.4x faster than RCCL at decode sizes. On its own it gives
 garbage: the one-stage kernel reads each peer's input over XGMI, and on gfx90a the L2 is

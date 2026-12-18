@@ -1,13 +1,12 @@
-"""DeepSeek-V4.1 quantization on vLLM 0.26, registered as `deepseek_v41_fp8`.
+"""DeepSeek-V4.1 quantization on vLLM 0.30, registered as `deepseek_v41_fp8`.
 
 Upstream's DeepseekV4FP8Config (vendored deepseek_v41/quant_config.py) with two layer
-kinds routed to methods 0.26 has:
+kinds routed to vLLM 0.30's methods:
 - Dense linears are MXFP8: e4m3 weights with one e8m0 scale per 32x32 block. That is
-  block-FP8 with 32x32 blocks and power-of-two scales, which 0.26's Fp8LinearMethod
-  loads and runs (as for V4's 128x128 blocks); upstream uses a newer ModelOpt MXFP8
-  method. bf16_linear.py's bf16 path applies unchanged.
-- MXFP4 experts: 0.26's Mxfp4MoEMethod takes no activation_key, so experts take bf16
-  activations, as 0.26's own V4 does (GSM8K 97.8 % on V4-Flash).
+  block-FP8 with 32x32 blocks and power-of-two scales, which Fp8LinearMethod loads (as for
+  V4's 128x128 blocks); bf16_linear.py then serves those layers as bf16 GEMMs.
+- MXFP4 experts: 0.30's Mxfp4MoEMethod takes no activation_key, so experts take bf16
+  activations, as 0.30's own V4 does.
 """
 
 from vllm.model_executor.layers.fused_moe import RoutedExperts, UnquantizedFusedMoEMethod

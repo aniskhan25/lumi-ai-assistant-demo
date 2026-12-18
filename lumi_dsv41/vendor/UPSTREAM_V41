@@ -72,7 +72,6 @@ vllm/v1/attention/ops/rocm_aiter_mla_sparse.py
 vllm/config/multimodal.py
 vllm/config/utils.py
 vllm/distributed/kv_transfer/kv_connector/utils.py
-vllm/model_executor/layers/quantization/utils/fp8_utils.py
 vllm/model_executor/model_loader/weight_utils.py
 vllm/utils/cpu_resource_utils.py
 vllm/utils/deep_gemm.py

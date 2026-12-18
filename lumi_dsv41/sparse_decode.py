@@ -190,12 +190,11 @@ def num_splits(num_queries: int, has_extra: bool) -> int:
 
 # Extra AMD launch options for the partial kernel (waves_per_eu, matrix_instr_nonkdim, kpack).
 LAUNCH_KW: dict = {}
-# Top-k layers from 96 queries (DSpark verify batches at 16+ users). On Triton 3.6 (LAIF
-# 20261028) the defaults were within 2 % of the best launch options (job 23993861); on
-# Triton 3.7.1 (LAIF 20261203) they are 1.28-1.32x slower than waves_per_eu 2 with the
-# 16-wide MFMA: 352 -> 276 us at 96 queries, 628 -> 486 at 192, 1159 -> 878 at 384 (the
-# 0.26 figure was 873), same output (test_sparse_decode.py section 4, dev job 24309326).
-# SWA layers and smaller batches: already best.
+# Top-k layers from 96 queries (DSpark verify batches at 16+ users). On Triton 3.7.1 (LAIF
+# 20261203) the defaults are 1.28-1.32x slower than waves_per_eu 2 with the 16-wide MFMA:
+# 352 -> 276 us at 96 queries, 628 -> 486 at 192, 1159 -> 878 at 384, same output
+# (test_sparse_decode.py section 4, dev job 24309326). SWA layers and smaller batches:
+# already best.
 LAUNCH_KW_TOPK_LARGE: dict = {"waves_per_eu": 2, "matrix_instr_nonkdim": 16}
 
 

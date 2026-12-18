@@ -128,5 +128,4 @@ derived image.
 - gfx90a (MI250X) with this container only.
 - DSpark is the only speculative method.
 
-Development history, measurements and tests: branch `exp/deepseek-v41-gfx90a`. The last
-vLLM 0.26 (LAIF 20261028) version of this branch is commit 1dfa419.
+Development history, measurements and tests: branch `exp/deepseek-v41-gfx90a`.
