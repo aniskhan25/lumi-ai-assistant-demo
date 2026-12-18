@@ -276,6 +276,51 @@ def _expert_placement(module) -> None:
     cls.__init__ = __init__
 
 
+def _draft_shards(module) -> None:
+    """Only the shards that hold a model's weights, for a model that names its checkpoint
+    prefixes (`checkpoint_prefixes`, the DSpark drafter: `mtp.`). 0.30 loads the drafter
+    from the target's checkpoint and reads every shard again, keeping the `mtp.*` tensors of
+    3 of V4.1-Flash's 48; with the target's shards still in the page cache that takes 22 s
+    (/flash), without it as long as the target's load (10+ min from /scratch). The model's
+    allow_patterns_overrides cannot say this: _prepare_weights keeps the first pattern that
+    matches anything. The shards come from the checkpoint's safetensors index; without one,
+    all are read as before."""
+    import json
+    import os
+
+    from vllm.logger import init_logger
+
+    log = init_logger("vllm.lumi_dsv41")
+    cls = module.DefaultModelLoader
+    stock_prepare, stock_all = cls._prepare_weights, cls.get_all_weights
+
+    def _prepare_weights(self, *args, **kwargs):
+        folder, files, use_safetensors = stock_prepare(self, *args, **kwargs)
+        prefixes = getattr(self, "_lumi_checkpoint_prefixes", None)
+        index = os.path.join(folder, module.SAFE_WEIGHTS_INDEX_NAME)
+        if not (prefixes and use_safetensors and os.path.isfile(index)):
+            return folder, files, use_safetensors
+        with open(index) as f:
+            weight_map = json.load(f)["weight_map"]
+        needed = {file for name, file in weight_map.items() if name.startswith(prefixes)}
+        kept = [f for f in files if os.path.relpath(f, folder) in needed]
+        if kept:
+            log.info_once("Reading %d of %d checkpoint shards (weights %s)", len(kept),
+                          len(files), ", ".join(prefixes))
+            files = kept
+        return folder, files, use_safetensors
+
+    def get_all_weights(self, model_config, model):
+        self._lumi_checkpoint_prefixes = getattr(model, "checkpoint_prefixes", None)
+        try:
+            yield from stock_all(self, model_config, model)
+        finally:
+            self._lumi_checkpoint_prefixes = None
+
+    cls._prepare_weights = _prepare_weights
+    cls.get_all_weights = get_all_weights
+
+
 def _effort_mapping(module) -> None:
     """vLLM 0.30's copy of the V4.1 prompt encoder maps reasoning_effort low / high / max to a
     budget of 25 / 50 / 100 (and xhigh 75), with high the default; the model card's reference
@@ -296,6 +341,7 @@ HOOKS["vllm.model_executor.kernels.mhc"] = [_mhc_kernels]
 HOOKS["vllm._aiter_ops"] = [_aiter_ops]
 HOOKS.setdefault("vllm.platforms.rocm", []).append(_rocm_platform)
 HOOKS["vllm.envs"] = [_envs]
+HOOKS["vllm.model_executor.model_loader.default_loader"] = [_draft_shards]
 for _target in CONFIG_DEFAULTS:
     HOOKS.setdefault(_target.split(":")[0], []).append(_config_defaults)
 HOOKS.setdefault("vllm.config.parallel", []).append(_config_defaults)

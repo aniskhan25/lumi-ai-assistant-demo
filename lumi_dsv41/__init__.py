@@ -45,8 +45,14 @@ def register() -> None:
     # checkpoint on Lustre defeat its read-ahead: weights 998 s against 179 s with 1, the
     # two 101 GB Engram shards 6 min each against 33 s. Set here, in the API process, the
     # engine core and workers inherit it; vLLM keeps an external value, and serving runs
-    # on 1 thread either way.
-    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    # on 1 thread either way. A value set outside is kept, with a warning.
+    threads = os.environ.setdefault("OMP_NUM_THREADS", "1")
+    if threads != "1":
+        from vllm.logger import init_logger
+
+        init_logger("vllm.lumi_dsv41").warning(
+            "OMP_NUM_THREADS=%s: loading weights from Lustre is several times slower than "
+            "with 1 (998 s against 179 s from /flash); unset it or set it to 1", threads)
 
     from vllm.platforms import current_platform
 
