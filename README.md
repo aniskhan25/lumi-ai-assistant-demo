@@ -11,8 +11,8 @@ settings measured.
    git clone --branch prod/deepseek-v41-gfx90a --single-branch \
        https://github.com/aniskhan25/lumi-ai-assistant-demo.git dsv41 && cd dsv41
    ```
-2. **Get the model** (~475 GiB) onto `/flash`, which loads faster than `/scratch`. For
-   example:
+2. **Get the model** (~475 GiB) onto `/flash`: it loads 9× faster than from `/scratch`
+   (see *Start-up time*). For example:
    ```bash
    BASE=/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif
    singularity exec $BASE hf download deepseek-ai/DeepSeek-V4.1-Flash \
@@ -24,7 +24,7 @@ settings measured.
    ```bash
    MODEL=/flash/<project>/$USER/DeepSeek-V4.1-Flash sbatch serve.sh
    ```
-   It is ready after ~11 minutes, when `dsv41-serve-<jobid>.out` shows
+   It is ready after ~9 minutes (from `/flash`), when `dsv41-serve-<jobid>.out` shows
    `Application startup complete`. `squeue --me` shows the node.
 6. **Use it** from your laptop through a tunnel:
    ```bash
@@ -37,6 +37,25 @@ settings measured.
 
 `IMAGE`, `MODEL` and `PORT` can be set in the environment. Arguments after `serve.sh` go to
 `vllm serve`.
+
+## Start-up time
+
+Loading the weights is most of the start-up, and the file system decides it. Same image,
+checkpoint and node type, `serve.sh` unchanged (jobs 24600994, 24600995):
+
+| checkpoint on | main weights | drafter weights | ready after |
+|---|---|---|---|
+| `/flash` | 176 s | 3 s | 9.4 min |
+| `/scratch` (lustrep4, default 1 stripe) | 1635 s | 5 s | 33 min |
+
+The rest (process start, memory profiling, KV cache, warm-up, graph capture) takes about
+5 minutes either way. Before commit c5480c9 the DSpark drafter read all 48 shards again
+for its 3: 22 s from `/flash`, where the shards were still in the page cache, but 30
+minutes from `/scratch`, which doubled start-up to 61 minutes (job 24600997).
+
+- Keep `OMP_NUM_THREADS` unset or at 1: the plugin warns otherwise (14 threads made loading
+  from Lustre 5.6× slower: 998 s against 179 s).
+- The RunAI streamer (`--load-format runai_streamer`) is not tested with this plugin.
 
 ## Settings
 
@@ -110,9 +129,9 @@ no aiter). The plugin:
 - **fixes two upstream gfx90a bugs** (decode inverse RoPE, the tiled indexer-cache read)
   and guards the MoE router against NaN padding rows;
 - **trims 0.30's start-up and memory:** one OpenMP thread while loading (0.30's default of
-  14 makes weight loading from Lustre 5.6× slower), and no decode workspace for aiter's
-  kernel, which gfx90a does not run (6 GiB a GCD at 131k; dropping it nearly doubles the KV
-  cache);
+  14 makes weight loading from Lustre 5.6× slower), the drafter reads only its 3 of the 48
+  checkpoint shards, and no decode workspace for aiter's kernel, which gfx90a does not run
+  (6 GiB a GCD at 131k; dropping it nearly doubles the KV cache);
 - **enables** prefix caching without replay, the DSpark drafter and the balanced expert
   placement.
 
