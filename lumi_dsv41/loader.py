@@ -14,8 +14,8 @@ the same modules. It does not import vllm itself.
 - The packages in EXCLUSIVE are served from vendor/ only: no fallback to the container's
   copy, whose files are an older upstream (vLLM 0.30 ships DeepSeek-V4.1 from 2026-09;
   vendor/ is 2026-11). A module of theirs that vendor/ lacks (nvidia/) does not import.
-- A module in STUBS is an empty placeholder: upstream imports it on NVIDIA, CPU, vision
-  or optional paths only. Any name from it is a class that raises when used.
+- A module in STUBS is an empty placeholder: upstream imports it on NVIDIA, CPU or
+  optional paths only. Any name from it is a class that raises when used.
 """
 
 import importlib.abc
@@ -39,7 +39,6 @@ STUBS = frozenset({
     "vllm.model_executor.layers.fused_moe.moe_output",
     "vllm.model_executor.layers.rocm_paged_mxfp4_indexer",
     "vllm.models.deepseek_v4.amd.mega_moe",
-    "vllm.models.deepseek_v4.common.vision",
     "vllm.models.deepseek_v4.cpu",
     "vllm.models.deepseek_v4.cpu.cpu_mla",
     "vllm.v1.attention.backends.mla.rocm_paged_mxfp4_indexer",

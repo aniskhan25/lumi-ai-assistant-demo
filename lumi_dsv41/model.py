@@ -37,6 +37,9 @@ def _moe_fields() -> None:
     cls = upstream.DeepseekV4MoE
     if getattr(cls, "_lumi_dsv41", False):
         return
+    # A class default: the vision path of upstream's __init__ reads it before it returns.
+    if not hasattr(cls, "use_mega_moe"):
+        cls.use_mega_moe = False
     init = cls.__init__
 
     def __init__(self, vllm_config, *args, **kwargs):
@@ -44,8 +47,6 @@ def _moe_fields() -> None:
         config = vllm_config.model_config.hf_config
         if not hasattr(self, "n_shared_experts"):
             self.n_shared_experts = config.n_shared_experts
-        if not hasattr(self, "use_mega_moe"):
-            self.use_mega_moe = False
         # 0.30's GateLinear takes torch.mm(x, W.T, out_dtype=fp32) on ROCm too, a hipBLASLt
         # kernel slower than 0.26's bf16 linear + cast for V4.1's 5120 -> 384 router. Keep
         # 0.26's path: decode steps 3.6-5 % shorter at 16-64 users, GSM8K unchanged (two
@@ -81,7 +82,10 @@ class DeepseekV41ForCausalLM(upstream.DeepseekV41LLMForCausalLM):
 
     def load_weights(self, weights):
         # Language model only (vision_n_layers=0): the image-sentinel routing bias has
-        # no parameter; upstream skips the other vision tensors itself.
+        # no parameter; upstream skips the other vision tensors itself. With the vision
+        # tower (vl_model.py) the bias loads.
+        if getattr(self.config, "vision_n_layers", 0) > 0:
+            return super().load_weights(weights)
         return super().load_weights(
             (name, tensor) for name, tensor in weights if not name.endswith(".gate.bias_vl")
         )

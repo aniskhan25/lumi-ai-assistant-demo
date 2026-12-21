@@ -1,5 +1,5 @@
-"""vLLM plugin: DeepSeek-V4.1-Flash (upstream AMD path, language model only) on LUMI-G
-(MI250X, gfx90a), for LAIF 20261203's vLLM 0.30.
+"""vLLM plugin: DeepSeek-V4.1-Flash (upstream AMD path; the vision tower with DSV41_VISION=1)
+on LUMI-G (MI250X, gfx90a), for LAIF 20261203's vLLM 0.30.
 
 0.30 ships a DeepSeek-V4.1 of its own, upstream's of 2026-09-21; this plugin serves
 upstream's of 2026-11-10 (vendor/, 65711a1) with the gfx90a fixes, and register()
@@ -13,8 +13,17 @@ quantization registrations and the gfx90a kernels.
 
 ARCH = "DeepseekV41ForCausalLM"
 MODEL = "lumi_dsv41.model:DeepseekV41ForCausalLM"
+VL_MODEL = "lumi_dsv41.vl_model:DeepseekV41VLForCausalLM"
 DSPARK_ARCH = "DSparkV41DraftModel"
 DSPARK_MODEL = "lumi_dsv41.dspark:DSparkDeepseekV41ForCausalLM"
+
+
+def vision() -> bool:
+    """DSV41_VISION=1 serves the vision tower too (vl_model.py); otherwise the language
+    model only, without the image routing bias."""
+    import os
+
+    return os.environ.get("DSV41_VISION", "0") == "1"
 
 
 def register() -> None:
@@ -31,7 +40,7 @@ def register() -> None:
     # config module path is 0.30's too; the loader serves the vendored file there.
     configs._CLASS_TO_MODULE["DeepseekV41Config"] = "vllm.transformers_utils.configs.deepseek_v41"
     hf_configs._CONFIG_REGISTRY["deepseek_v41"] = "DeepseekV41Config"
-    ModelRegistry.register_model(ARCH, MODEL)
+    ModelRegistry.register_model(ARCH, VL_MODEL if vision() else MODEL)
     # 0.30 names a V4.1 target's in-checkpoint DSpark drafter "DSparkV41DraftModel"
     # (config/speculative.py; V4's stays "DSparkDraftModel").
     ModelRegistry.register_model(DSPARK_ARCH, DSPARK_MODEL)
@@ -73,9 +82,10 @@ def _config_class(model_configs):
         def verify_and_update_model_config(model_config) -> None:
             # Upstream routes "fp8" to deepseek_v41.quant_config for this model type;
             # 0.30 routes it to V4's, so V4.1's gets its own method name (quant.py).
-            for hf in (model_config.hf_config, model_config.hf_text_config):
-                # Language model only: no vision tower, so no image-sentinel routing.
-                hf.vision_n_layers = 0
+            if not vision():
+                for hf in (model_config.hf_config, model_config.hf_text_config):
+                    # Language model only: no vision tower, so no image-sentinel routing.
+                    hf.vision_n_layers = 0
             # 0.30 resolves the method from model_arch_config.quantization_config, a copy
             # taken before this hook runs (config/model.py _verify_quantization; as
             # 0.30's KimiK3ForConditionalGenerationConfig): rewrite it there too, or the

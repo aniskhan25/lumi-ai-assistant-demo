@@ -14,6 +14,7 @@
 #
 #   MODEL=/path/to/DeepSeek-V4.1-Flash sbatch serve.sh [extra vllm serve arguments]
 #
+# VISION=1 serves image input too (the vision tower; up to 8 images a prompt).
 # The OpenAI-compatible API listens on port ${PORT:-8000} of the compute node.
 set -euo pipefail
 
@@ -36,6 +37,11 @@ export MIOPEN_CUSTOM_CACHE_DIR="/tmp/miopen-cache-${USER}" MIOPEN_USER_DB_PATH="
 # A private /dev/shm: on shared nodes another job's epilog can wipe the node-wide one,
 # which kills vLLM's shared-memory broadcast.
 SHM="/tmp/shm-${SLURM_JOB_ID}"; mkdir -p "${SHM}"
+MM_ARGS=()
+if [ "${VISION:-0}" = 1 ]; then
+  export DSV41_VISION=1
+  MM_ARGS=(--limit-mm-per-prompt '{"image":8}')
+fi
 
 exec singularity exec -B "${SHM}:/dev/shm" "${IMAGE}" \
   vllm serve "${MODEL}" --served-model-name deepseek-v4.1-flash --host 0.0.0.0 --port "${PORT}" \
@@ -47,4 +53,4 @@ exec singularity exec -B "${SHM}:/dev/shm" "${IMAGE}" \
     --speculative-config '{"method":"dspark","num_speculative_tokens":5}' \
     --enable-prefix-caching --enable-prompt-tokens-details \
     --enable-auto-tool-choice --tool-call-parser deepseek_v41 --reasoning-parser deepseek_v41 \
-    "$@"
+    ${MM_ARGS[@]+"${MM_ARGS[@]}"} "$@"
