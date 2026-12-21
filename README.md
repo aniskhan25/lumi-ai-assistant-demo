@@ -2,7 +2,7 @@
 
 A vLLM plugin (pip wheel) that serves `deepseek-ai/DeepSeek-V4.1-Flash` on one LUMI-G node
 (8 × MI250X GCDs) in LAIF's `lumi-multitorch` container (vLLM 0.30.0), with the fastest
-settings measured.
+settings measured. Text by default; images too with `VISION=1` (see *Images*).
 
 ## Serve it
 
@@ -35,8 +35,38 @@ settings measured.
    string, and `model="deepseek-v4.1-flash"`.
 7. **Stop it:** `scancel <jobid>`. The node is billed while the job runs.
 
-`IMAGE`, `MODEL` and `PORT` can be set in the environment. Arguments after `serve.sh` go to
-`vllm serve`.
+`IMAGE`, `MODEL`, `PORT` and `VISION` can be set in the environment. Arguments after
+`serve.sh` go to `vllm serve`.
+
+## Images
+
+`VISION=1 MODEL=... sbatch serve.sh` also loads the vision tower and accepts images in the
+OpenAI format, up to 8 a prompt (`--limit-mm-per-prompt`):
+
+```python
+client.chat.completions.create(model="deepseek-v4.1-flash", messages=[{"role": "user", "content": [
+    {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}},
+    {"type": "text", "text": "What does this chart show?"}]}])
+```
+
+An image becomes at most 1024 prompt tokens (a full document page ~900); larger images are
+scaled down. Measured with `VISION=1` (jobs 24654634, 24655144):
+
+| check | result |
+|---|---|
+| prompt format | token for token the model card's reference encoder (`encoding/encoding.py`), 3 message shapes |
+| CV-Bench (400 items, 0-shot) | 86.8 % (count 76, relation 91, depth 91, distance 89) |
+| DocVQA validation (400 items, 0-shot) | ANLS 0.943 |
+| time to first token | 0.07 s text only; ~0.4 s one page image (1.5 s for the first image after start-up); 4.0 s for 8 pages (7.9k tokens) |
+| resent image | prefix cache reuses 832 of 900 prompt tokens, same answer |
+| 64 page descriptions, 32 at a time | 379 output tok/s; DSpark accepts 3.3–3.6 tokens a step (3.6 on text) |
+| text with vision on | GSM8K 98 %, 19/19 tool checks, 820 / 1064 tok/s at 32 / 64 users |
+
+The vision tower costs 1.5 % of the KV cache (4.27M tokens instead of 4.33M). The model
+card reports CV-Bench 77.9 and DocVQA 95.6 with 4-shot prompts and an LLM judge, so the
+numbers are not directly comparable. The DSpark drafter routes image tokens as text
+(upstream does not support the drafter with images); this only affects how many drafts are
+accepted, not the output.
 
 ## Start-up time
 
@@ -133,7 +163,10 @@ no aiter). The plugin:
   checkpoint shards, and no decode workspace for aiter's kernel, which gfx90a does not run
   (6 GiB a GCD at 131k; dropping it nearly doubles the KV cache);
 - **enables** prefix caching without replay, the DSpark drafter and the balanced expert
-  placement.
+  placement;
+- **serves images** with `DSV41_VISION=1` (set by `VISION=1`): upstream's vision-language
+  wrapper around the plugin's language model, the ViT on LAIF's gfx90a `flash_attn`, and
+  the image routing bias of the MoE router.
 
 The wheel can also be installed with `pip install --no-deps` into any environment with
 LAIF's vLLM 0.30.0. It must go into a real site-packages directory, where
@@ -143,7 +176,7 @@ derived image.
 ## Limitations
 
 - One node; validated to 128k context.
-- Language model only: no vision input.
+- Images only with `VISION=1`; at most 8 a prompt, 1024 tokens each.
 - gfx90a (MI250X) with this container only.
 - DSpark is the only speculative method.
 
