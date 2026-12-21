@@ -1,17 +1,19 @@
-"""DeepSeek-V4.1's DSpark drafter (`mtp.{0,1,2}.*` in the target checkpoint) on vLLM 0.26.
+"""DeepSeek-V4.1's DSpark drafter (`mtp.{0,1,2}.*` in the target checkpoint) on vLLM 0.30.
 
-0.26's Model Runner V2 already has the DSpark speculator (v1/worker/gpu/spec_decode/dspark)
-and, for `--speculative-config '{"method": "dspark"}'` with a DeepSeek target, names the
-draft architecture `DSparkDraftModel`; __init__.register maps that name here. The class is
+0.30's Model Runner V2 has the DSpark speculator (v1/worker/gpu/spec_decode/dspark) and,
+for `--speculative-config '{"method": "dspark"}'` with a V4.1 target, names the draft
+architecture `DSparkV41DraftModel`; __init__.register maps that name here. The class is
 upstream's AMD drafter with the target wrapper's adaptations (model.py):
 
-- engine config fields 0.26 lacks get their defaults;
-- dense MXFP8 linears load through 0.26's Fp8LinearMethod (quant.py), whose scale
+- engine config fields the container's vLLM lacks get their defaults;
+- dense MXFP8 linears load through vLLM's Fp8LinearMethod (quant.py), whose scale
   parameter is `weight_scale_inv`, not the `weight_scale` upstream picks for MXFP8;
-- the vision routing bias (`gate.bias_vl`) is skipped at load;
+- text only, also with the vision tower: the image routing bias (`gate.bias_vl`) is
+  skipped at load, so image tokens route as text (upstream does not support the drafter
+  with images); on page images 3.3-3.6 drafts a step are accepted, 3.6 on text;
 - only the checkpoint shards that hold `mtp.*` are read (hooks._draft_shards);
-- no confidence head: upstream uses it for adaptive verification, which 0.26's speculator
-  does not do (it never calls compute_confidence), and 0.26 lacks the head's class.
+- no confidence head (enable_confidence_head=False): the speculator then skips
+  compute_confidence, i.e. no adaptive verification; not ported or measured here.
 """
 
 from vllm.models.deepseek_v41.amd import dspark as upstream

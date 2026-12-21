@@ -1,12 +1,14 @@
-"""DeepSeek-V4.1 language model on vLLM 0.26: upstream's AMD class plus three adaptations.
+"""DeepSeek-V4.1 language model on vLLM 0.30: upstream's AMD class plus these adaptations.
 
 - Dense MXFP8 linears (32x32 blocks, e8m0 scales) are loaded as block-FP8 through
-  0.26's Fp8LinearMethod (quant.py), whose scale parameter is `weight_scale_inv`;
+  vLLM's Fp8LinearMethod (quant.py), whose scale parameter is `weight_scale_inv`;
   upstream maps checkpoint scales to `weight_scale` for its ModelOpt MXFP8 method.
-- Model Runner V2 state: upstream's (nvidia/model_state.py) also implements SWA bounded
-  replay and decoder-replay CUDA graphs, which need engine support 0.26 lacks. Engram
-  only needs each request's lookback token ids; that part is ported here.
-- Engine config fields upstream reads that 0.26 does not have are set to their defaults.
+- Model Runner V2 state: upstream's (nvidia/model_state.py, not vendored) also implements
+  SWA bounded replay and decoder-replay CUDA graphs, NVIDIA paths the plugin does not
+  port. Engram only needs each request's lookback token ids; that part is ported here.
+- Engine config fields upstream reads that the container's vLLM lacks get their defaults.
+- The MoE router's image routing bias (`gate.bias_vl`) loads only with the vision tower
+  (vl_model.py wraps this class); text-only, it has no parameter and is skipped.
 """
 
 from typing import Any
@@ -22,7 +24,7 @@ def _set_missing_defaults(vllm_config) -> None:
     # Engram config is per instance.
     if getattr(vllm_config, "engram_config", None) is None:
         # Upstream VllmConfig._resolve_and_verify_engram_config, for a model with Engram.
-        from vllm.config.engram import EngramConfig  # vendored, new since 0.26
+        from vllm.config.engram import EngramConfig  # vendored (lumi_dsv41/vendor)
 
         engram = EngramConfig()
         engram.verify_model_config(vllm_config.model_config)
@@ -33,7 +35,7 @@ def _set_missing_defaults(vllm_config) -> None:
 
 def _moe_fields() -> None:
     """Upstream's V4.1 MoE subclasses the ROCm V4 MoE and fills in the protocol fields an
-    older base lacks; 0.26's base also lacks these two."""
+    older base lacks; the container's base can lack these two."""
     cls = upstream.DeepseekV4MoE
     if getattr(cls, "_lumi_dsv41", False):
         return
@@ -102,7 +104,7 @@ class DeepseekV41ForCausalLM(upstream.DeepseekV41LLMForCausalLM):
 
     def get_mtp_target_hidden_states(self):
         # Upstream skips the pre-hc_head buffer for DSpark (it drafts from the aux hidden
-        # states), so this returns None; 0.26's runner slices whatever it returns
+        # states), so this returns None; the runner slices whatever it returns
         # ('NoneType' object is not subscriptable). Give it the step's
         # hidden states then, which the DFlash/DSpark propose only falls back on without
         # aux states.
