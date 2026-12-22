@@ -59,4 +59,5 @@ exec srun --ntasks="${NNODES}" --ntasks-per-node=1 --kill-on-bad-exit=1 \
     --compilation-config '{"cudagraph_mode":"PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,40,48,56,64]}' \
     --no-async-scheduling \
     --enable-prompt-tokens-details \
+    --enable-auto-tool-choice --tool-call-parser mistral --reasoning-parser mistral \
     "$@"

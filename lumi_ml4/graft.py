@@ -1,9 +1,10 @@
-"""Execute single upstream definitions inside vLLM 0.26's engine-side modules.
+"""Execute single upstream definitions inside the container's engine-side vLLM modules
+(LAIF 20261203, vLLM 0.30; written for 0.26).
 
 Engine modules (configs, distributed, platforms, KV-cache specs, the attention backend
-base, the loader) stay 0.26's. Where upstream only added self-contained helpers, each
+base, the loader) stay the container's. Where upstream only added self-contained helpers, each
 statement is taken from upstream's file (../vendor/graft, byte-for-byte upstream) and run
-in 0.26's module, so it sees 0.26's globals. Names it refers to that 0.26's module lacks
+in the container's module, so it sees its globals. Names it refers to that the module lacks
 are grafted first from the same file: its imports and helper definitions.
 
 The loader applies these right after each module executes (post-import hook), so import

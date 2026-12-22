@@ -1,15 +1,17 @@
-"""Serve the vendored upstream modules (vendor/vllm) in place of, or next to, vLLM 0.26's.
+"""Serve the vendored upstream modules (vendor/vllm) in place of, or next to, the
+container's vLLM (LAIF 20261203, vLLM 0.30).
 
 Installed at interpreter start by lumi_ml4.pth (in site-packages), before anything
 imports vllm, so every process (API server, engine core, workers, spawned helpers) sees
 the same modules. It does not import vllm itself.
 
-- A `vllm.*` module with a file under vendor/vllm is loaded from there. If 0.26 has the
-  same module (a "shadow"), names that only 0.26's version defines stay reachable through
-  a module `__getattr__` that loads 0.26's copy on first use, under a private name. That
-  keeps 0.26 importers working where upstream moved helpers (e.g. the context-parallel
-  ones in v1/attention/ops/common.py) without executing 0.26's copy otherwise.
-- A module in hooks.HOOKS is 0.26's, with functions run on it right after it executes:
+- A `vllm.*` module with a file under vendor/vllm is loaded from there. If the container
+  has the same module (a "shadow"), names that only its version defines stay reachable
+  through a module `__getattr__` that loads the container's copy on first use, under a
+  private name. That keeps the container's importers working where upstream moved helpers
+  (e.g. the context-parallel ones in v1/attention/ops/common.py) without executing its
+  copy otherwise.
+- A module in hooks.HOOKS is the container's, with functions run on it right after it executes:
   grafts of upstream helpers (graft.py) and a few hand-written additions (hooks.py).
 - A module in STUBS is an empty placeholder: upstream imports it on NVIDIA, CPU, vision
   or optional paths only. Any name from it is a class that raises when used.

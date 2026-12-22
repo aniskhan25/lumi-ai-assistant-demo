@@ -1,8 +1,9 @@
 """Functions the loader runs on modules right after they execute.
 
-HOOKS: on vLLM 0.26's own modules (grafts of upstream helpers from graft.py, and
-hand-written additions where upstream's definition depends on engine features 0.26
-lacks). VENDORED_HOOKS: on vendored upstream modules. Does not import vllm at the top.
+HOOKS: on the container's own vLLM modules (LAIF 20261203, vLLM 0.30): grafts of upstream
+helpers from graft.py, and hand-written additions where upstream's definition depends on
+engine features the container lacks. Some docstrings below still name 0.26, the version
+they were written for; the hooks themselves run on 0.30. VENDORED_HOOKS: on vendored upstream modules. Does not import vllm at the top.
 """
 
 from . import graft
@@ -28,7 +29,7 @@ def _source_patch(module, name, old, new, extra_globals=None) -> None:
     setattr(owner, attr, scope[attr])
 
 
-# ---------------------------------------------------------------- 0.26 modules
+# ---------------------------------------------------------- container modules
 
 
 def _quark_fp8_block(module) -> None:
@@ -40,16 +41,26 @@ def _quark_fp8_block(module) -> None:
 
 def _indexer_reserve(module) -> None:
     """The indexer's profile run reserves its decode-logits workspace. Off gfx942/950 it
-    sizes it for the per-head torch fallback, [heads, tokens, max_model_len] fp32: 16 GiB
-    at 32 heads x 4096 tokens x 32k, which left 3 GiB per GCD for KV. The Triton paged
-    logits (_indexer_logits) write [tokens, max_model_len], as aiter's do."""
+    sizes it for the per-head torch fallback, [heads, rows, max_model_len] fp32: 16 GiB
+    at 32 heads x 4096 rows x 32k, which left 3 GiB per GCD for KV. Without aiter nothing
+    reads that workspace: the Triton paged logits (_indexer_logits) allocate their own
+    [rows, max_model_len] output, which the profile run's transient-logits allocation
+    covers. The rows fall back to max_num_batched_tokens in the profile run, so even the
+    [rows, max_model_len] reservation is 2 GiB a GCD at 4096 x 131072, resident for the
+    whole run. Reserve nothing then (V4.1's 6eab7ea)."""
     from vllm.platforms import current_platform
 
     if not current_platform.is_rocm():
         return
+    from vllm._aiter_ops import rocm_aiter_ops
+
     _source_patch(module, "rocm_aiter_sparse_attn_indexer",
-                  "        if _ON_GFX942 or _ON_GFX950:\n            workspace_manager",
-                  "        if True:  # lumi_ml4: Triton paged logits\n            workspace_manager")
+                  "        else:\n            workspace_manager.get_simultaneous(\n"
+                  "                (\n                    (q_fp8.shape[1], decode_rows,",
+                  "        elif _lumi_ml4_aiter_ops.is_enabled():  # lumi_ml4: else Triton logits\n"
+                  "            workspace_manager.get_simultaneous(\n"
+                  "                (\n                    (q_fp8.shape[1], decode_rows,",
+                  {"_lumi_ml4_aiter_ops": rocm_aiter_ops})
 
 
 def _indexer_op(module) -> None:
@@ -119,7 +130,7 @@ def _kv_layer_config(module) -> None:
     if "KVCacheLayerConfig" not in module.__dict__:
         module.KVCacheLayerConfig = type("KVCacheLayerConfig", (), {
             "__module__": module.__name__,
-            "__doc__": "lumi_ml4 placeholder: not used on vLLM 0.26."})
+            "__doc__": "lumi_ml4 placeholder: not used by this plugin."})
 
 
 def _router_guard(module) -> None:
