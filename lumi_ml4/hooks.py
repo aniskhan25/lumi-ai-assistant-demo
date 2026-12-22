@@ -52,15 +52,21 @@ def _indexer_reserve(module) -> None:
 
     if not current_platform.is_rocm():
         return
-    from vllm._aiter_ops import rocm_aiter_ops
+
+    def aiter_logits() -> bool:
+        # As rocm_fp8_paged_mqa_logits decides; imported at call time, since
+        # vllm._aiter_ops imports this module while it initialises.
+        from vllm._aiter_ops import rocm_aiter_ops
+
+        return rocm_aiter_ops.is_enabled() or rocm_aiter_ops.is_rdna_aiter_enabled()
 
     _source_patch(module, "rocm_aiter_sparse_attn_indexer",
                   "        else:\n            workspace_manager.get_simultaneous(\n"
                   "                (\n                    (q_fp8.shape[1], decode_rows,",
-                  "        elif _lumi_ml4_aiter_ops.is_enabled():  # lumi_ml4: else Triton logits\n"
+                  "        elif _lumi_ml4_aiter_logits():  # lumi_ml4: else Triton logits\n"
                   "            workspace_manager.get_simultaneous(\n"
                   "                (\n                    (q_fp8.shape[1], decode_rows,",
-                  {"_lumi_ml4_aiter_ops": rocm_aiter_ops})
+                  {"_lumi_ml4_aiter_logits": aiter_logits})
 
 
 def _indexer_op(module) -> None:
