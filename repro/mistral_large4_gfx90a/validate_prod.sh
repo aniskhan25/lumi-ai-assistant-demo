@@ -15,7 +15,7 @@
 #
 #   PROD=/path/to/prod-clone sbatch repro/mistral_large4_gfx90a/validate_prod.sh [extra vllm serve arguments]
 #
-# Checks: smoke, GSM8K 200 (4096 tokens, 64 concurrent), needles at LONG_LENGTHS (default
+# Checks: smoke, tool calls and reasoning (eval/tool_call_check.py), GSM8K 200 (4096 tokens, 64 concurrent), needles at LONG_LENGTHS (default
 # 16k / 31k / 62k / 114k), decode sweep at 1 / 32 / 64 users (1024:512 random prompts).
 set -euo pipefail
 
@@ -53,6 +53,7 @@ GSM8K="$(ls /scratch/${SLURM_JOB_ACCOUNT}/${USER}/hf-cache/hub/datasets--openai-
 STATUS=0
 export PROBE_TEMPLATE_KWARGS=0
 "${RUN[@]}" python "${HERE}/eval/smoke.py" "${URL}" "${NAME}" | tee "${LOG}/smoke.txt" || STATUS=1
+"${RUN[@]}" python "${HERE}/eval/tool_call_check.py" "${URL}" "${NAME}" | tee "${LOG}/tools.txt" || STATUS=1
 "${RUN[@]}" python "${HERE}/eval/probe.py" --base-url "${URL}" --model "${NAME}" \
   --gsm8k-parquet "${GSM8K}" --gsm8k-n 200 --gsm8k-max-tokens 4096 --concurrency 64 \
   --timeout 3600 --out "${LOG}/probe.json" || STATUS=1
