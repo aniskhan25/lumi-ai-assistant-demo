@@ -87,6 +87,11 @@ def _mistral_grammar(module) -> None:
     `think? content? ([TOOL_CALLS] name [ARGS] {json})+`, and with `+` the model repeated
     the same call until max_tokens (hundreds of get_time calls, job 24763714).
 
+    A required or named choice must also call a tool at once (after optional thinking), as
+    in OpenAI's API: mistral_common's `fcalls: content? (...)+` lets free text come first,
+    and the model wrote text until max_tokens without a call (finish=length, job 24766360).
+    Its `content?` is dropped from `fcalls` then.
+
     The grammar is lark with token literals (<[9]>), which only the guidance backend reads:
     serve.sh sets --structured-outputs-config '{"backend":"guidance"}' (xgrammar failed to
     compile it: 500)."""
@@ -112,8 +117,15 @@ def _mistral_grammar(module) -> None:
                     raise ValueError(f"Tool choice `{name}` not found in available tools.")
                 mode, force_tool_names = ToolChoiceEnum.required, True
                 parallel_tool_calls = False
-        return stock_lark(self, template, mode, tools, json_schema, parallel_tool_calls,
+        lark = stock_lark(self, template, mode, tools, json_schema, parallel_tool_calls,
                           json_only, force_tool_names)
+        if mode in (ToolChoiceEnum.required, ToolChoiceEnum.any) and json_schema is None:
+            strict = lark.replace("\nfcalls: content? ", "\nfcalls: ", 1)
+            if strict == lark:
+                raise RuntimeError("lumi_ml4: unexpected Mistral tool grammar; cannot make "
+                                   "tool_choice required / named strict:\n" + lark[:400])
+            lark = strict
+        return lark
 
     GrammarFactory.get_lark_from_jinja = get_lark_from_jinja
 
