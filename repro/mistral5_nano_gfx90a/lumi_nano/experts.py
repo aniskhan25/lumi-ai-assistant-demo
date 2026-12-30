@@ -207,5 +207,31 @@ def patch_moe_module(module) -> None:
     module.MoEActivation = act
 
 
+PACK_BLOCK_M = 16
+
+
+class _PackBitmatrix:
+    """vLLM's make_routing_data launches `pack_bitmatrix` with BLOCK_SIZE_M = 512 whatever
+    the token count, so a decode batch runs in one workgroup (120 us a MoE layer at one
+    token, 3.3 ms of a 65 ms step: job 24796530). Row blocks of 16 give the same
+    bitmatrix (lumi_ml4 / lumi_dsv41 moe_small)."""
+
+    def __init__(self, kernel):
+        self.kernel = kernel
+
+    def __getitem__(self, grid):
+        import triton
+
+        def launch(bitmatrix, topk_ids, n_rows, bm_cols, n_expts_act, BLOCK_SIZE_M, BLOCK_SIZE_K):
+            return self.kernel[(triton.cdiv(n_rows, PACK_BLOCK_M),)](
+                bitmatrix, topk_ids, n_rows, bm_cols, n_expts_act,
+                BLOCK_SIZE_M=PACK_BLOCK_M, BLOCK_SIZE_K=BLOCK_SIZE_K)
+        return launch
+
+
 def install() -> None:
-    """Nothing eager: hooks.VENDORED_HOOKS applies patch_moe_module when moe.py loads."""
+    """The MoE layers themselves come in through hooks.VENDORED_HOOKS (patch_moe_module)."""
+    import vllm.model_executor.layers.fused_moe.experts.gpt_oss_triton_kernels_moe as m
+
+    if not isinstance(m.pack_bitmatrix, _PackBitmatrix):
+        m.pack_bitmatrix = _PackBitmatrix(m.pack_bitmatrix)

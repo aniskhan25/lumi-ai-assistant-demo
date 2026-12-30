@@ -27,6 +27,10 @@ def register() -> None:
     from vllm.platforms import current_platform
 
     if current_platform.is_rocm():
-        from . import experts
+        import os
 
-        experts.install()  # MXFP4 routed experts through triton_kernels on gfx90a
+        from . import custom_ar, experts
+
+        experts.install()  # pack_bitmatrix row blocks for the MoE routing
+        if os.environ.get("VLLM_NANO_CUSTOM_AR", "1") == "1":
+            custom_ar.install()  # vLLM's custom all-reduce, coherent on gfx90a

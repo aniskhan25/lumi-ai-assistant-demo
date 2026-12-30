@@ -422,6 +422,33 @@ def _nano_sp_residual(module) -> None:
     module._active_sp = _NoSPResidual()
 
 
+def _nano_wide_residual(module) -> None:
+    """The fork's fused wide-residual kernel (write + reads + RMSNorm in one Triton launch)
+    is gated to CUDA; ROCm got the torch fallback: per-stream sigmoids, products and
+    copies for every sublayer (~280 sigmoid launches a decode step, 10 ms of 65 at one
+    user: job 24796530). The kernel is plain Triton; its MXFP8 output (float8e4nv, not on
+    gfx90a) is only used for MXFP8 linears, which Nano's BF16 serving has none of. The
+    fused all-reduce variant (cute-dsl) stays off: the all-reduce runs first.
+    VLLM_NANO_WIDE_FUSED=0 keeps the torch path."""
+    import os
+
+    if os.environ.get("VLLM_NANO_WIDE_FUSED", "1") != "1":
+        return
+    from vllm.distributed import tensor_model_parallel_all_reduce
+
+    _source_patch(module, "wide_reads", "current_platform.is_cuda()\n",
+                  "(current_platform.is_cuda() or current_platform.is_rocm())\n")
+    fused = module.wide_reads
+
+    def wide_reads(streams, reads, write=None, *, reduce_update=False):
+        if reduce_update and write is not None:
+            connection, update, extra_update = write
+            write = (connection, tensor_model_parallel_all_reduce(update), extra_update)
+        return fused(streams, reads, write, reduce_update=False)
+
+    module.wide_reads = wide_reads
+
+
 def _nano_moe(module) -> None:
     from .experts import patch_moe_module
 
@@ -436,5 +463,6 @@ VENDORED_HOOKS = {
     f"{_ML5}.moe": [_nano_moe],
     f"{_ML5}.gdp": [_nano_gdp],
     f"{_ML5}.sp_residual": [_nano_sp_residual],
+    f"{_ML5}.wide_residual": [_nano_wide_residual],
     f"{_ML5}.sparse_mqa": [_nano_sparse_mqa],
 }
