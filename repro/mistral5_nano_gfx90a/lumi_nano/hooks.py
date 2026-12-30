@@ -103,6 +103,89 @@ def _platform_block_alignment(module) -> None:
     cls._get_indexer_block_alignment = classmethod(_get_indexer_block_alignment)
 
 
+def _mistral_grammar(module) -> None:
+    """From lumi_ml4 (prod/mistral-large4-gfx90a), unchanged; Nano's tekken uses the same
+    tool and think tokens.
+
+    vLLM 0.30's MistralParser (--tool-call-parser / --reasoning-parser mistral) renders a
+    lark grammar for every chat request with mistral_common's
+    GrammarFactory.get_lark_from_jinja, without the `force_tool_names` argument that the
+    container's mistral_common 1.13.1 requires: every chat request failed with 400 (job
+    24696275). It also hands that call named tool choices, which the method refuses.
+    mistral_common's own resolver (grammar_factory._text_grammar_spec) does this:
+
+    - no tools, tool_choice auto, no JSON format: no grammar at all;
+    - a named tool choice: that tool only, mode required, force_tool_names=True;
+    - otherwise force_tool_names=False.
+
+    Here the same: the factory method gets the missing argument (and maps a named
+    choice), and the parser's grammar is dropped again for plain requests. A named choice
+    also gets exactly one call (parallel_tool_calls off): its grammar is
+    `think? content? ([TOOL_CALLS] name [ARGS] {json})+`, and with `+` the model repeated
+    the same call until max_tokens (hundreds of get_time calls, job 24763714).
+
+    A required or named choice must also call a tool at once (after optional thinking), as
+    in OpenAI's API: mistral_common's `fcalls: content? (...)+` lets free text come first,
+    and the model wrote text until max_tokens without a call (finish=length, job 24766360).
+    Its `content?` is dropped from `fcalls` then, and tool names are pinned to the request's
+    tools (mistral_common leaves them free for `required`: /.+/).
+
+    The grammar is lark with token literals (<[9]>), which only the guidance backend reads:
+    serve.sh sets --structured-outputs-config '{"backend":"guidance"}' (xgrammar failed to
+    compile it: 500)."""
+    import inspect
+
+    from mistral_common.guidance.grammar_factory import GrammarFactory
+    from mistral_common.protocol.instruct.tool_calls import NamedToolChoice, ToolChoiceEnum
+
+    from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+
+    stock_lark = GrammarFactory.get_lark_from_jinja
+    if "force_tool_names" not in inspect.signature(stock_lark).parameters:
+        return  # an older mistral_common that vLLM's call matches
+
+    def get_lark_from_jinja(self, template, mode, tools, json_schema, parallel_tool_calls,
+                            json_only, force_tool_names=None):
+        if force_tool_names is None:
+            force_tool_names = False
+            if isinstance(mode, NamedToolChoice):
+                name = mode.function.name
+                tools = [t for t in tools or [] if t.function.name == name]
+                if not tools:
+                    raise ValueError(f"Tool choice `{name}` not found in available tools.")
+                mode, force_tool_names = ToolChoiceEnum.required, True
+                parallel_tool_calls = False
+        if mode in (ToolChoiceEnum.required, ToolChoiceEnum.any) and json_schema is None:
+            force_tool_names = True
+        lark = stock_lark(self, template, mode, tools, json_schema, parallel_tool_calls,
+                          json_only, force_tool_names)
+        if mode in (ToolChoiceEnum.required, ToolChoiceEnum.any) and json_schema is None:
+            strict = lark.replace("\nfcalls: content? ", "\nfcalls: ", 1)
+            if strict == lark:
+                raise RuntimeError("lumi_nano: unexpected Mistral tool grammar; cannot make "
+                                   "tool_choice required / named strict:\n" + lark[:400])
+            lark = strict
+        return lark
+
+    GrammarFactory.get_lark_from_jinja = get_lark_from_jinja
+
+    cls = module.MistralParser
+    stock_adjust = cls.adjust_request
+
+    def adjust_request(self, request):
+        plain = (isinstance(request, ChatCompletionRequest)
+                 and not request._grammar_from_parser
+                 and not request.tools and request.tool_choice in (None, "auto")
+                 and request.structured_outputs is None
+                 and (request.response_format is None or request.response_format.type == "text"))
+        request = stock_adjust(self, request)
+        if plain and request._grammar_from_parser:
+            request.structured_outputs = None
+        return request
+
+    cls.adjust_request = adjust_request
+
+
 def _indexer_reserve(module) -> None:
     """lumi_ml4: without aiter nothing reads the indexer's decode-logits workspace (the
     Triton paged logits allocate their own output); reserve none (2 GiB a GCD at 131k)."""
@@ -192,6 +275,7 @@ HOOKS.setdefault("vllm.platforms.interface", []).append(_platform_block_alignmen
 HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
     [_indexer_reserve, _indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
+HOOKS.setdefault("vllm.parser.mistral", []).append(_mistral_grammar)
 
 
 # ------------------------------------------------------------- vendored modules
