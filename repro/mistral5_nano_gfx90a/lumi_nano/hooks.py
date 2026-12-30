@@ -80,17 +80,24 @@ def _attention_config(module) -> None:
 
 
 def _platform_block_alignment(module) -> None:
-    """0.30 sizes a hybrid model's attention block (>= one GDP state page) with the
-    platform's default attention backend, whose kernels take 16-token blocks; Nano's
-    sparse-MQA layers and their indexer read 64-token pages. Its CUDA override of this
-    hook exists for the same kind of constraint (kpool indexer pages)."""
+    """Nano's attention block size, which 0.30 raises to hold a GDP state page.
+
+    0.30 aligns it to the platform's default attention backend (16-token kernel
+    blocks); Nano's sparse-MQA layers need multiples of 64. Their kernels also read
+    the cache as flat [K | V] rows of 1024 bytes with a block stride of whole rows
+    (sparse_utils.flat_kv_row_view), and the mixed page shapes force a block-compact
+    layout (BLHNC), where that stride spans every layer's page in the block: the
+    GDP pages are padded to the attention page, but the indexer's are 132 bytes a
+    token. The fork pads each block to whole rows (block_stride_alignment), which 0.30
+    lacks; a block size of a multiple of 256 makes 132 * block_size a multiple of 1024.
+    """
     cls = module.Platform
     stock = cls._get_indexer_block_alignment.__func__
 
     def _get_indexer_block_alignment(klass, vllm_config):
         text = getattr(vllm_config.model_config, "hf_text_config", None)
         if getattr(text, "hybrid_layer_pattern", None):
-            return 64
+            return 256
         return stock(klass, vllm_config)
 
     cls._get_indexer_block_alignment = classmethod(_get_indexer_block_alignment)
