@@ -18,6 +18,11 @@ import pathlib
 GRAFT_ROOT = pathlib.Path(__file__).resolve().parent / "vendor" / "graft" / "vllm"
 
 GRAFTS = {
+    "vllm.distributed.parallel_state": ["get_dcp_world_size_and_rank"],
+    "vllm.model_executor.layers.fused_moe.config": ["RoutedScaleMode"],
+    "vllm.utils.deep_gemm": ["mqa_logits_use_mx_scales"],
+    "vllm.v1.attention.ops.common": ["pack_ue8m0_x4"],
+    "vllm.v1.kv_cache_interface": ["DS_MLA_STATE_CONTENT_BYTES"],
 }
 
 _trees: dict[pathlib.Path, ast.Module] = {}

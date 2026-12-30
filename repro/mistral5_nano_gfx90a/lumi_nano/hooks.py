@@ -1,8 +1,257 @@
-"""Functions run on modules right after they execute (loader.py).
+"""Functions the loader runs on modules right after they execute.
 
-HOOKS: container (vLLM 0.30) modules. VENDORED_HOOKS: vendored fork modules.
-Does not import vllm at module level.
+HOOKS: on the container's own vLLM modules (LAIF 20261203, vLLM 0.30): grafts of the
+fork's helpers (graft.py) and hand-written additions where the fork's definition depends
+on engine features the container lacks. VENDORED_HOOKS: on vendored fork modules.
+Does not import vllm at the top. The indexer hooks are lumi_ml4's
+(prod/mistral-large4-gfx90a), unchanged: Nano's DSA indexer is DeepSeek-V3.2's with FP8
+keys, as ML4's is.
 """
 
-HOOKS: dict[str, list] = {}
-VENDORED_HOOKS: dict[str, list] = {}
+from . import graft
+
+
+def _source_patch(module, name, old, new, extra_globals=None) -> None:
+    """Re-define module.name (or module.Class.method) from its own source with one
+    exact text replacement (from lumi_dsv41)."""
+    import inspect
+    import textwrap
+
+    owner_name, _, attr = name.rpartition(".")
+    owner = getattr(module, owner_name) if owner_name else module
+    target = owner.__dict__[attr] if owner_name else getattr(module, attr)
+    source = textwrap.dedent(inspect.getsource(target))
+    if source.count(old) != 1:
+        raise RuntimeError(f"lumi_nano: cannot patch {module.__name__}.{name}: "
+                           f"{old!r} found {source.count(old)} times")
+    module.__dict__.update(extra_globals or {})
+    scope = {}
+    exec(compile(source.replace(old, new), inspect.getsourcefile(module), "exec"),
+         module.__dict__, scope)
+    setattr(owner, attr, scope[attr])
+
+
+def _placeholder(module, name: str) -> None:
+    """A name the fork imports that nothing here calls (loader._placeholder: raises
+    if instantiated)."""
+    from .loader import _placeholder as make
+
+    if name not in module.__dict__:
+        setattr(module, name, make(module.__name__, name))
+
+
+# ---------------------------------------------------------- container modules
+
+
+def _kv_cache_interface(module) -> None:
+    """The fork's per-layer KV interface (`KVCacheLayerConfig`) has no 0.30 counterpart.
+    Its only user, the ML5 indexer cache, gets 0.30's get_kv_cache_spec instead
+    (_nano_indexer); the name only has to import."""
+    _placeholder(module, "KVCacheLayerConfig")
+
+
+def _mamba_abstract(module) -> None:
+    """GDP prefill checkpoints serve prefix caching of the recurrent state: off."""
+    module.get_mamba_prefill_checkpoint_alignment = lambda vllm_config: None
+
+
+def _flashinfer_autotune(module) -> None:
+    _placeholder(module, "flashinfer_autotune_root")
+
+
+def _sparse_utils(module) -> None:
+    """0.30 keeps each layer's blocks contiguous: no stride alignment to add (the fork
+    interleaves the pages of different layers)."""
+    module.align_blocks_to_rows = lambda spec, rows=1: spec
+
+
+def _base_router(module) -> None:
+    """0.30's forward context has no CUDA-graph padding mask: route every row."""
+    module.get_moe_padding_mask = lambda num_tokens: None
+
+
+def _indexer_reserve(module) -> None:
+    """lumi_ml4: without aiter nothing reads the indexer's decode-logits workspace (the
+    Triton paged logits allocate their own output); reserve none (2 GiB a GCD at 131k)."""
+    from vllm.platforms import current_platform
+
+    if not current_platform.is_rocm():
+        return
+
+    def aiter_logits() -> bool:
+        from vllm._aiter_ops import rocm_aiter_ops
+
+        return rocm_aiter_ops.is_enabled() or rocm_aiter_ops.is_rdna_aiter_enabled()
+
+    _source_patch(module, "rocm_aiter_sparse_attn_indexer",
+                  "        else:\n            workspace_manager.get_simultaneous(\n"
+                  "                (\n                    (q_fp8.shape[1], decode_rows,",
+                  "        elif _lumi_nano_aiter_logits():  # lumi_nano: else Triton logits\n"
+                  "            workspace_manager.get_simultaneous(\n"
+                  "                (\n                    (q_fp8.shape[1], decode_rows,",
+                  {"_lumi_nano_aiter_logits": aiter_logits})
+
+
+def _indexer_op(module) -> None:
+    """lumi_ml4: register the ROCm sparse indexer op without aiter (vLLM 0.30 does it only
+    on gfx11 / gfx950); every step has a non-aiter path."""
+    import torch
+
+    from vllm.platforms import current_platform
+    from vllm.utils.torch_utils import direct_register_custom_op
+
+    if not current_platform.is_rocm():
+        return
+    try:
+        torch.ops.vllm.rocm_aiter_sparse_attn_indexer
+        return
+    except (AttributeError, RuntimeError):
+        pass
+    direct_register_custom_op(
+        op_name="rocm_aiter_sparse_attn_indexer",
+        op_func=module.rocm_aiter_sparse_attn_indexer,
+        mutates_args=["topk_indices_buffer", "candidate_blocks"],
+        fake_impl=module.rocm_aiter_sparse_attn_indexer_fake,
+        dispatch_key=current_platform.dispatch_key,
+    )
+
+
+def _indexer_logits(module) -> None:
+    """lumi_ml4: the indexer's logits on gfx90a in Triton (V4.1's kernels), prefill and
+    batched graph-capturable decode, instead of the torch fallbacks."""
+    from .mqa_logits import fp8_mqa_logits_triton
+    from .paged_logits import fp8_paged_mqa_logits_triton
+
+    module.fp8_mqa_logits_torch = fp8_mqa_logits_triton
+    stock = module.rocm_fp8_paged_mqa_logits
+
+    def rocm_fp8_paged_mqa_logits(q_fp8, kv_cache_fp8, weights, context_lens, block_tables,
+                                  schedule_metadata, max_model_len, *args, **kw):
+        from vllm._aiter_ops import rocm_aiter_ops
+
+        if rocm_aiter_ops.is_enabled() or q_fp8.shape[1] != 1:
+            return stock(q_fp8, kv_cache_fp8, weights, context_lens, block_tables,
+                         schedule_metadata, max_model_len, *args, **kw)
+        return fp8_paged_mqa_logits_triton(q_fp8, kv_cache_fp8, weights, context_lens,
+                                           block_tables, max_model_len,
+                                           kv_cache_fp8.shape[1] > 1)
+
+    module.rocm_fp8_paged_mqa_logits = rocm_fp8_paged_mqa_logits
+
+
+def _indexer_gate(module) -> None:
+    """lumi_ml4: SparseAttnIndexer.forward_hip runs the ROCm op only with aiter or on
+    gfx11 / gfx950; on gfx90a make the same call (op registered by _indexer_op)."""
+    _source_patch(module, "SparseAttnIndexer.forward_hip", "or on_gfx950()",
+                  "or on_gfx950()\n            or True  # lumi_nano: gfx90a, Triton logits")
+
+
+HOOKS = {name: [graft.apply] for name in graft.GRAFTS}
+HOOKS.setdefault("vllm.v1.kv_cache_interface", []).append(_kv_cache_interface)
+HOOKS.setdefault("vllm.model_executor.layers.mamba.abstract", []).append(_mamba_abstract)
+HOOKS.setdefault("vllm.model_executor.warmup.flashinfer_autotune_cache", []).append(
+    _flashinfer_autotune)
+HOOKS.setdefault("vllm.v1.attention.backends.mla.sparse_utils", []).append(_sparse_utils)
+HOOKS.setdefault("vllm.model_executor.layers.fused_moe.router.base_router", []).append(
+    _base_router)
+HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
+    [_indexer_reserve, _indexer_op, _indexer_logits])
+HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
+
+
+# ------------------------------------------------------------- vendored modules
+
+_MM_DEFAULTS = {"text_config", "vision_config", "image_token_index", "vision_feature_layer",
+                "spatial_merge_size", "projector_hidden_act", "multimodal_projector_bias",
+                "model_type"}
+
+
+def _nano_config(module) -> None:
+    """Adapt Nano's params.json for gfx90a before the fork's remap runs:
+    - language model only (the Pixtral tower is not ported): drop the vision encoder;
+    - no quantization config: the trunk's BF16 weights load as BF16 (gfx90a has no FP8
+      units; their MXFP8 qscale_weight is skipped, the fork's bf16_linears path) and the
+      MXFP4 experts load into experts.NanoMxfp4Experts, which needs no config;
+    - BF16 sparse-MQA KV cache instead of fp8_ds_mla (its Triton kernels cast to
+      float8e4nv, which gfx90a lacks; 8 layers x 1 KV head make the cache small anyway).
+    The indexer keeps its FP8 keys (as trained), read by ML4's Triton logits."""
+    stock = module.adapt_config_dict
+
+    def adapt_config_dict(config_dict, defaults, *args, **kwargs):
+        if config_dict.get("hybrid_layer_pattern") and config_dict.get("gdp"):
+            config_dict = {k: v for k, v in config_dict.items()
+                           if k not in ("vision_encoder", "quantization", "converted")}
+            mm = dict(config_dict.get("multimodal") or {})
+            mm.pop("vision_encoder_args", None)
+            if "multimodal" in config_dict:
+                config_dict["multimodal"] = mm
+            if config_dict.get("dsa"):
+                config_dict["dsa"] = {**config_dict["dsa"], "fp8_kv_cache": False}
+            defaults = {k: v for k, v in (defaults or {}).items() if k not in _MM_DEFAULTS}
+        return stock(config_dict, defaults, *args, **kwargs)
+
+    module.adapt_config_dict = adapt_config_dict
+
+
+_VISION_PREFIXES = ("vision_encoder.", "vision_language_adapter.", "patch_merger.",
+                    "pre_mm_projector_norm.")
+
+
+def _nano_model(module) -> None:
+    """Language model only: the checkpoint's vision tensors (stored without the fork's
+    `mm_embeddings.` prefix) have no parameters here."""
+    stock = module.map_ml5_weight_name
+
+    def map_ml5_weight_name(name, sublayer_blocks):
+        if name.startswith(_VISION_PREFIXES):
+            return None
+        return stock(name, sublayer_blocks)
+
+    module.map_ml5_weight_name = map_ml5_weight_name
+
+
+def _nano_indexer(module) -> None:
+    """The indexer K cache on 0.30's KV interface, as DeepSeek-V3.2's: get_kv_cache_spec
+    instead of the fork's get_kv_cache_config, slot-mapped by vLLM's
+    DeepseekV32IndexerBackend rather than self-addressed. 0.30's SparseAttnIndexer lacks
+    the fork's skip_topk_buffer_clear (its fused CUDA writer only)."""
+    from vllm.v1.attention.backends.mla.indexer import DeepseekV32IndexerBackend
+    from vllm.v1.kv_cache_interface import MLAAttentionSpec
+
+    cls = module.MistralIndexerCache
+    stock_init = cls.__init__
+
+    def __init__(self, *args, self_addressed=True, **kwargs):
+        stock_init(self, *args, self_addressed=False, **kwargs)
+
+    def get_kv_cache_spec(self, vllm_config):
+        return MLAAttentionSpec(block_size=vllm_config.cache_config.block_size,
+                                num_kv_heads=1, head_size=self.head_dim, dtype=self.dtype)
+
+    cls.__init__ = __init__
+    cls.get_kv_cache_spec = get_kv_cache_spec
+    cls.get_attn_backend = lambda self: DeepseekV32IndexerBackend
+    cls.__abstractmethods__ = frozenset(cls.__abstractmethods__ - {"get_kv_cache_spec"})
+
+    stock_op = module.SparseAttnIndexer
+
+    class SparseAttnIndexer(stock_op):
+        def __init__(self, *args, skip_topk_buffer_clear=False, **kwargs):
+            super().__init__(*args, **kwargs)
+
+    module.SparseAttnIndexer = SparseAttnIndexer
+
+
+def _nano_moe(module) -> None:
+    from .experts import patch_moe_module
+
+    patch_moe_module(module)
+
+
+_ML5 = "vllm.models.mistral.mistral_large5.nvidia"
+VENDORED_HOOKS = {
+    "vllm.transformers_utils.configs.mistral": [_nano_config],
+    f"{_ML5}.model": [_nano_model],
+    f"{_ML5}.indexer": [_nano_indexer],
+    f"{_ML5}.moe": [_nano_moe],
+}

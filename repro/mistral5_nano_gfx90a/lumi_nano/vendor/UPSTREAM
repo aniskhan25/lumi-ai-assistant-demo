@@ -29,8 +29,14 @@ vllm/models/mistral/mistral_large5/nvidia/wide_residual.py
 
 [NEW]
 vllm/models/kimi_k3/common/dsa_cache.py
+vllm/model_executor/layers/mamba/checkpoint.py
 
 [SHADOW]
 vllm/transformers_utils/configs/mistral.py
 
 [GRAFT]
+vllm/distributed/parallel_state.py
+vllm/model_executor/layers/fused_moe/config.py
+vllm/utils/deep_gemm.py
+vllm/v1/attention/ops/common.py
+vllm/v1/kv_cache_interface.py

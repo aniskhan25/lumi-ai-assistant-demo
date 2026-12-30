@@ -1,0 +1,169 @@
+"""Nano's routed experts on gfx90a: MXFP4 weights through triton_kernels' matmul_ogs with
+bf16 activations, the path ML4's experts take (vLLM's triton_unfused).
+
+The fork builds them with a newer FusedMoEFactory (a clamped squared-ReLU activation
+without a gate, `routed_scale_mode`, Blackwell/Hopper MXFP4 backends) that vLLM 0.30
+lacks. NanoMxfp4Experts stands in for it inside the fork's MistralLatentMoE (install()
+swaps the factory in the vendored moe.py):
+
+    routing     the fork's sigmoid_bias_routing (sigmoid scores + score-space bias,
+                top-k, renormalised, x routed_scale)
+    GEMM 1      latent [T, 768] -> [T * top_k, 4096]   (w1, MXFP4, gathered by expert)
+    activation  relu(bf16(16 tanh(x / 16)))^2           (the fork's clamped_relu2)
+    GEMM 2      [T * top_k, 4096] -> [T, 768]           (w2, MXFP4, weighted, summed)
+
+Tensor parallelism splits each expert's 4096 hidden units across ranks (w1 rows, w2
+columns) and all-reduces the output, as vLLM's FusedMoE does with reduce_results.
+
+Checkpoint tensors: experts.<e>.w1.weight [4096, 384] (two E2M1 values a byte, even
+element in the low nibble), w1.weight_scale [4096, 24] (E8M0, per 32); w2.weight
+[768, 2048], w2.weight_scale [768, 128].
+"""
+
+from types import SimpleNamespace
+
+import torch
+from torch import nn
+
+from vllm.distributed import (
+    get_tensor_model_parallel_rank,
+    get_tensor_model_parallel_world_size,
+    tensor_model_parallel_all_reduce,
+)
+from vllm.model_executor.layers.quantization.base_config import QuantizeMethodBase
+
+
+class _SwizzleAfterLoading(QuantizeMethodBase):
+    """vLLM's loader calls quant methods' process_weights_after_loading; this one turns
+    the loaded MXFP4 tensors into triton_kernels' layout."""
+
+    def create_weights(self, *args, **kwargs):
+        raise NotImplementedError
+
+    def apply(self, *args, **kwargs):
+        raise NotImplementedError
+
+    def process_weights_after_loading(self, layer: nn.Module) -> None:
+        layer.prepare()
+
+
+class NanoMxfp4Experts(nn.Module):
+    def __init__(self, *, num_experts: int, top_k: int, hidden_size: int,
+                 intermediate_size: int, clamp_scale: float, routing_function,
+                 prefix: str = "") -> None:
+        super().__init__()
+        self.tp_size = get_tensor_model_parallel_world_size()
+        self.tp_rank = get_tensor_model_parallel_rank()
+        assert intermediate_size % (64 * self.tp_size) == 0, (intermediate_size, self.tp_size)
+        self.num_experts, self.top_k = num_experts, top_k
+        self.hidden_size, self.clamp_scale = hidden_size, clamp_scale
+        self.local_n = intermediate_size // self.tp_size
+        self.routing_function = routing_function
+        self.prefix = prefix
+        E, N, K = num_experts, self.local_n, hidden_size
+        u8 = dict(dtype=torch.uint8)
+        self.w1_weight = nn.Parameter(torch.empty(E, N, K // 2, **u8), requires_grad=False)
+        self.w1_weight_scale = nn.Parameter(torch.empty(E, N, K // 32, **u8), requires_grad=False)
+        self.w2_weight = nn.Parameter(torch.empty(E, K, N // 2, **u8), requires_grad=False)
+        self.w2_weight_scale = nn.Parameter(torch.empty(E, K, N // 32, **u8), requires_grad=False)
+        self.quant_method = _SwizzleAfterLoading()
+        # What MistralLarge5ForCausalLM._init_moe_metadata reads (no EPLB here).
+        self.moe_config = SimpleNamespace(num_experts=E, num_local_experts=E)
+        self.expert_map_manager = SimpleNamespace(num_redundant_experts=0)
+        self._ready = False
+
+    # -- loading ------------------------------------------------------------------
+    def load_weights(self, weights):
+        """Names as AutoWeightsLoader passes them below `...mlp.experts.`:
+        `<e>.w1.weight`, `<e>.w1.weight_scale`, `<e>.w2.weight`, `<e>.w2.weight_scale`."""
+        loaded = set()
+        n0, n1 = self.tp_rank * self.local_n, (self.tp_rank + 1) * self.local_n
+        for name, tensor in weights:
+            e, which, leaf = name.split(".", 2)
+            e = int(e)
+            if which == "w1":  # rows are hidden units
+                src, dst = tensor[n0:n1], (self.w1_weight if leaf == "weight" else self.w1_weight_scale)
+            elif which == "w2":  # columns are hidden units: 2 a byte, 32 a scale
+                div = 2 if leaf == "weight" else 32
+                src = tensor[:, n0 // div:n1 // div]
+                dst = self.w2_weight if leaf == "weight" else self.w2_weight_scale
+            else:
+                raise KeyError(f"{self.prefix}: unexpected expert tensor {name}")
+            dst.data[e].copy_(src.view(torch.uint8))
+            attr = {"w1": {"weight": "w1_weight", "weight_scale": "w1_weight_scale"},
+                    "w2": {"weight": "w2_weight", "weight_scale": "w2_weight_scale"}}[which][leaf]
+            loaded.add(attr)
+        return loaded
+
+    def prepare(self) -> None:
+        """triton_kernels' layout and precision configs (vLLM's TRITON backends do the
+        same in oracle/mxfp4.py; on gfx90a both layouts are strided)."""
+        from triton_kernels.matmul_ogs import FlexCtx, PrecisionConfig
+
+        from vllm.model_executor.layers.quantization.utils.mxfp4_utils import _swizzle_mxfp4
+
+        w1, flex1, s1 = _swizzle_mxfp4(self.w1_weight.data, self.w1_weight_scale.data)
+        w2, flex2, s2 = _swizzle_mxfp4(self.w2_weight.data, self.w2_weight_scale.data)
+        self.w1, self.w2 = w1, w2
+        self.pc1 = PrecisionConfig(weight_scale=s1, flex_ctx=FlexCtx(rhs_data=flex1))
+        self.pc2 = PrecisionConfig(weight_scale=s2, flex_ctx=FlexCtx(rhs_data=flex2))
+        del self.w1_weight, self.w2_weight, self.w1_weight_scale, self.w2_weight_scale
+        self._ready = True
+
+    # -- forward ------------------------------------------------------------------
+    def forward(self, hidden_states: torch.Tensor, router_logits: torch.Tensor) -> torch.Tensor:
+        from triton_kernels.matmul_ogs import matmul_ogs
+
+        from vllm.model_executor.layers.fused_moe.experts.gpt_oss_triton_kernels_moe import (
+            make_routing_data,
+        )
+
+        T = hidden_states.shape[0]
+        out = hidden_states.new_zeros(T, self.hidden_size)
+        if T == 0:
+            return out
+        topk_weights, topk_ids = self.routing_function(
+            hidden_states, router_logits, self.top_k, True)
+        routing_data, gather, scatter = make_routing_data(topk_ids, topk_weights, self.num_experts)
+        # matmul_ogs writes 3-D outputs [1, rows, cols] (as vLLM's fused OAI experts).
+        h = hidden_states.new_empty(1, T * self.top_k, self.local_n)
+        matmul_ogs(hidden_states, self.w1, None, routing_data, gather_indx=gather,
+                   precision_config=self.pc1, y=h)
+        h = clamped_relu2(h.view(T * self.top_k, self.local_n), self.clamp_scale)
+        matmul_ogs(h, self.w2, None, routing_data, scatter_indx=scatter,
+                   precision_config=self.pc2, gammas=routing_data.gate_scal,
+                   y=out.view(1, T, self.hidden_size))
+        if self.tp_size > 1:
+            out = tensor_model_parallel_all_reduce(out)
+        return out
+
+
+def clamped_relu2(x: torch.Tensor, scale: float) -> torch.Tensor:
+    """The fork's clamped_relu2: relu(bf16(scale * tanh(x / scale)))^2."""
+    c = (scale * torch.tanh(x.float() / scale)).to(x.dtype)
+    return torch.relu(c).square()
+
+
+def nano_experts_factory(*, num_experts, top_k, hidden_size, intermediate_size,
+                         custom_routing_function=None, activation_clamped_relu2_limit=None,
+                         prefix="", **_ignored):
+    """Signature-compatible with the fork's FusedMoEFactory call in MistralLatentMoE."""
+    assert custom_routing_function is not None, "Nano routes with sigmoid_bias_routing"
+    return NanoMxfp4Experts(num_experts=num_experts, top_k=top_k, hidden_size=hidden_size,
+                            intermediate_size=intermediate_size,
+                            clamp_scale=activation_clamped_relu2_limit,
+                            routing_function=custom_routing_function, prefix=prefix)
+
+
+def patch_moe_module(module) -> None:
+    """VENDORED_HOOK for vllm.models.mistral.mistral_large5.nvidia.moe."""
+    module.FusedMoEFactory = nano_experts_factory
+    # 0.30's MoEActivation has no CLAMPED_RELU2_NO_MUL; MistralLatentMoE only passes
+    # its .value to the factory, which ignores it.
+    act = type("MoEActivationNano", (), {})
+    act.CLAMPED_RELU2_NO_MUL = SimpleNamespace(value="clamped_relu2_no_mul")
+    module.MoEActivation = act
+
+
+def install() -> None:
+    """Nothing eager: hooks.VENDORED_HOOKS applies patch_moe_module when moe.py loads."""

@@ -31,7 +31,16 @@ OVERRIDES = pathlib.Path(__file__).resolve().parent / "overrides"
 PRIVATE = "_lumi_nano_v026."
 
 STUBS = frozenset({
-    # Filled from tools/resolve_imports.py: NVIDIA-only modules the fork imports.
+    # NVIDIA-only kernels the fork imports (CuTe DSL, FlashMLA SM100, Hopper MoE).
+    "vllm.model_executor.kernels.linear.cute_dsl.gemm_rs_ar",
+    "vllm.model_executor.layers.quantization.utils.humming",
+    "vllm.models.common.ops.moe_tail_fusion",
+    "vllm.models.common.ops.moe_tail_fusion.primitives",
+    "vllm.models.kimi_k3.amd.ops.fp4_indexer_prefill",
+    "vllm.third_party.flashmla.flash_mla_interface",
+    # LAIF's pixtral.py fails to import with the container's transformers
+    # (PixtralRotaryEmbedding); the ML5 file subclasses it for the vision wrapper only.
+    "vllm.model_executor.models.pixtral",
 })
 
 
