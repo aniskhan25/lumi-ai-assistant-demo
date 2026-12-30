@@ -51,24 +51,35 @@ nodes (16 × MI250X GCDs). It runs in LAIF's `lumi-multitorch` container 2026120
 | `--moe-backend` | triton_unfused | the MXFP4 expert path that runs on gfx90a (bf16 activations) |
 | CUDA graphs | PIECEWISE, breakable, sizes 1–64 | attention and indexer run as graph breaks |
 | async scheduling | off | with graphs on two nodes it deadlocks under load (vLLM 0.26 and 0.30) |
+| parsers | `--tool-call-parser mistral --reasoning-parser mistral --enable-auto-tool-choice` | tool calls and reasoning come back as their own fields; 4–7 % less decode at 64 users, none at 1 |
+| structured outputs | guidance backend | the Mistral parser constrains tool calls with a lark grammar that xgrammar cannot compile |
 
 ## Performance
 
-Through the packaged image and `serve.sh` as is (job 24516657):
+Through the packaged image and `serve.sh` as is (job 24782736):
 
 | workload | result |
 |---|---|
-| decode, 1k-token random prompts, 512 tokens out | 18.0 / 212 / 334 output tok/s at 1 / 32 / 64 users (55 / 143 / 167 ms a token) |
-| cold prefill, one request | time to first token 8.5 / 18 / 43 / 97 s at 16k / 31k / 62k / 114k tokens |
+| decode, chat, 1k-token random prompts, 512 tokens out | 17.5 / 195 / 281 output tok/s at 1 / 32 / 64 users (55 / 135 / 187 ms a token) |
+| decode, `/v1/completions` (no parsers), same prompts | 17.7 / 294 tok/s at 1 / 64 users (job 24778680) |
+| cold prefill, one request | time to first token 9.0 / 18 / 43 / 96 s at 16k / 31k / 62k / 114k tokens |
 | long-context retrieval | needles found 12/12 at ~16k / 31k / 62k / 114k tokens, 10 / 50 / 90 % depth |
-| accuracy | GSM8K 94 % (200 questions, 4096-token budget; 11 of the 12 misses ran out of budget while reasoning), no garbage output |
-| KV cache | 186k tokens (latent MLA cache, replicated on every GCD): 1.4 requests at the full 131k |
+| accuracy | GSM8K 96 % (200 questions, 4096-token budget; misses mostly ran out of budget while reasoning) |
+| tools and reasoning | 13/13 checks: tool calls plain and streamed, parallel calls, answer after a tool result, `tool_choice` required and named, reasoning separated, `reasoning_effort` low / medium / high |
+| KV cache | 204k tokens (latent MLA cache, replicated on every GCD): 1.56 requests at the full 131k |
+
+Every benchmark phase uses fresh prompts (no prefix-cache hits). The earlier
+18.0 / 212 / 334 tok/s (job 24516657) reused prompts across phases and was flattered by the
+cache: the same image without parsers gives 293–301 tok/s at 64 users with fresh prompts
+(job 24782290).
 | start-up | ready in 8 min (weights 2.5 min from `/flash`, then compile and graphs) |
 
 ## Tuning
 
-- **Many short sessions:** `--max-model-len 32768` gives 206k KV tokens and 218 / 348 tok/s
-  at 32 / 64 users (3–4 % faster; development branch, job 24511909).
+- **Many short sessions:** `--max-model-len 32768` ran 3–4 % faster at 32 / 64 users
+  (development branch, job 24511909, before the parsers and with cache-flattered prompts).
+- **No tools needed:** drop the three parser flags for the 4–7 % back at high load; the
+  reasoning then arrives inline in `content`, between `[THINK]` and `[/THINK]`.
 - **More KV cache:** `--kv-cache-dtype fp8` (1.9× the tokens; GSM8K 96.5 %, decode 3–7 %
   slower).
 - **Full decode graphs:** `--compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE",...}'`
@@ -76,6 +87,17 @@ Through the packaged image and `serve.sh` as is (job 24516657):
 
 The prompt plus output must fit in `--max-model-len`. The model reasons before it answers
 by default, and the reasoning counts as output: GSM8K needs up to ~4k output tokens.
+
+## Tools and reasoning
+
+- The reasoning arrives in the message's `reasoning` field, the answer in `content`.
+- `reasoning_effort`: `low`, `medium` or `high`. The checkpoint refuses `none` (400), so
+  reasoning cannot be switched off.
+- `tool_choice`: `auto` (default) lets the model choose; `required` gives one or more tool
+  calls after optional thinking, never free text; a named tool gives exactly one call to that
+  tool.
+- `response_format` / structured outputs apply after the reasoning. On `/v1/completions`
+  they wait for the end of reasoning too, which a raw prompt may never reach: use chat.
 
 ## What the plugin does
 
@@ -92,7 +114,10 @@ do not exist for gfx90a. The plugin:
 - **fixes cross-layer KV sharing** for MLA layers (layers 39–71 reading layer 35's cache)
   in vLLM's model runner;
 - **keeps the router GEMM** on the fast bf16 path (0.30's fp32-output GEMM takes ~155 µs
-  a layer on ROCm), and guards the router against NaN padding rows.
+  a layer on ROCm), and guards the router against NaN padding rows;
+- **makes the Mistral tool parser work** with the container's mistral_common 1.13.1 (every
+  chat request was a 400) and makes `tool_choice` required and named strict;
+- **drops a decode-logits workspace** that only aiter needs (2 GiB a GCD at 131k): +10 % KV.
 
 The wheel can also be installed with `pip install --no-deps` into any environment with
 LAIF's vLLM 0.30.0. It must go into a real site-packages directory, where `lumi_ml4.pth`
