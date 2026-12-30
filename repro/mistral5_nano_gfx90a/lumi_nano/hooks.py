@@ -294,6 +294,23 @@ def _nano_gdp(module) -> None:
     module.MistralGDPAttention._register_jit_warmup = lambda self, vllm_config: None
 
 
+class _NoSPResidual:
+    """sp_residual._active_sp without a ContextVar: torch 2.13's Dynamo cannot trace
+    ContextVar.get, which every row-parallel linear calls. SP residual (fused GEMM +
+    reduce-scatter) is SM100-only (sp_residual.unsupported_reason), never active here."""
+
+    @staticmethod
+    def get():
+        return None
+
+    def set(self, value):
+        raise RuntimeError("lumi_nano: SP residual is SM100-only")
+
+
+def _nano_sp_residual(module) -> None:
+    module._active_sp = _NoSPResidual()
+
+
 def _nano_moe(module) -> None:
     from .experts import patch_moe_module
 
@@ -307,5 +324,6 @@ VENDORED_HOOKS = {
     f"{_ML5}.indexer": [_nano_indexer],
     f"{_ML5}.moe": [_nano_moe],
     f"{_ML5}.gdp": [_nano_gdp],
+    f"{_ML5}.sp_residual": [_nano_sp_residual],
     f"{_ML5}.sparse_mqa": [_nano_sparse_mqa],
 }
