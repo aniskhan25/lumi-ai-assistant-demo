@@ -5,10 +5,10 @@
   python tool_call_check.py http://127.0.0.1:8000 mistral-large-4
 
 Checks, each streamed and not: a tool call with valid JSON arguments, parallel calls, the
-answer after a tool result, tool_choice required / named, reasoning kept out of content,
-and thinking off (reasoning_effort "none"; the Mistral tokenizer refuses
-chat_template_kwargs). Then reasoning_effort low / medium / high are accepted and low
-thinks no more than high. Prints one line per check and TOOL_SUMMARY {...}; exits 1 if a
+answer after a tool result, tool_choice required / named, reasoning kept out of content.
+Then reasoning_effort low / medium / high are accepted and low thinks no more than high.
+No thinking-off check: the checkpoint refuses reasoning_effort "none" (400: one of low /
+medium / high), and the Mistral tokenizer refuses chat_template_kwargs. Prints one line per check and TOOL_SUMMARY {...}; exits 1 if a
 required check fails."""
 import json
 import sys
@@ -146,20 +146,6 @@ for stream in (False, True):
         check(f"{tag}: reasoning separated", r["reasoning"] and "391" in r["content"] and clean(r),
               f"reasoning={len(r['reasoning'])} chars content={r['content'][:60]!r}")
 
-        # Optional: whether the checkpoint honours "none" is the model's business; the
-        # server must accept it and keep the answer clean.
-        r = chat([{"role": "user", "content": "What is 17 * 23? Reply with the number only."}], stream,
-                 reasoning_effort="none")
-        check(f"{tag}: thinking off", not r["reasoning"] and "391" in r["content"] and clean(r),
-              f"reasoning={len(r['reasoning'])} chars content={r['content'][:60]!r}",
-              required=False)
-
-        r = chat(WEATHER, stream, tools=TOOLS, reasoning_effort="none")
-        check(f"{tag}: tool call, thinking off", r["tool_calls"] and args_of(r["tool_calls"][0])
-              and clean(r),
-              f"calls={[(c['name'], c['arguments']) for c in r['tool_calls']]} "
-              f"reasoning={len(r['reasoning'])} chars content={r['content'][:60]!r}",
-              required=False)
     except Exception as e:  # noqa: BLE001
         check(f"{tag}: request", False, f"{type(e).__name__}: {e}")
 
