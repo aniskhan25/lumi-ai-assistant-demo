@@ -186,6 +186,26 @@ def _mistral_grammar(module) -> None:
     cls.adjust_request = adjust_request
 
 
+def _speculative_config(module) -> None:
+    """MTP for Nano (--speculative-config '{"method":"mtp",...}'): the draft config comes
+    from SpeculativeConfig.hf_config_override, which in the fork maps a Mistral Large 5
+    target with an `mtp` block to get_mistral_large_5_mtp_config (the shadowed
+    configs/mistral.py has it); 0.30's override does not know the model."""
+    cls = module.SpeculativeConfig
+    stock = cls.hf_config_override
+
+    def hf_config_override(hf_config):
+        text = getattr(hf_config, "text_config", hf_config)
+        if getattr(text, "model_type", None) == "mistral_large5" and getattr(
+                text, "mtp_config", None):
+            from vllm.transformers_utils.configs.mistral import get_mistral_large_5_mtp_config
+
+            return get_mistral_large_5_mtp_config(text)
+        return stock(hf_config)
+
+    cls.hf_config_override = staticmethod(hf_config_override)
+
+
 def _indexer_reserve(module) -> None:
     """lumi_ml4: without aiter nothing reads the indexer's decode-logits workspace (the
     Triton paged logits allocate their own output); reserve none (2 GiB a GCD at 131k)."""
@@ -272,6 +292,7 @@ HOOKS.setdefault("vllm.model_executor.layers.fused_moe.router.base_router", []).
     _base_router)
 HOOKS.setdefault("vllm.config.attention", []).append(_attention_config)
 HOOKS.setdefault("vllm.platforms.interface", []).append(_platform_block_alignment)
+HOOKS.setdefault("vllm.config.speculative", []).append(_speculative_config)
 HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
     [_indexer_reserve, _indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)

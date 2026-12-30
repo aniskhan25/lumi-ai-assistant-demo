@@ -10,6 +10,8 @@ MODEL="${MODEL:-/flash/${SLURM_JOB_ACCOUNT:-project_462000131}/${USER}/NemoChonk
 MODEL="$(readlink -f "${MODEL}")"
 CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 PORT="${PORT:-8000}"
+SPEC=()  # MTP=N: N-token speculation with the checkpoint's MTP head (1 layer, trained depth 3)
+[ -n "${MTP:-}" ] && SPEC=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${MTP}}")
 [ -f "${MODEL}/params.json" ] || { echo "MODEL=${MODEL}: no params.json"; exit 1; }
 module load Local-LAIF lumi-aif-singularity-bindings >/dev/null 2>&1
 echo "API: http://$(hostname):${PORT}/v1 (ready when the log shows 'Application startup complete')"
@@ -34,4 +36,4 @@ exec srun --ntasks=1 --overlap --kill-on-bad-exit=1 \
     --enable-prompt-tokens-details \
     --enable-auto-tool-choice --tool-call-parser mistral --reasoning-parser mistral \
     --structured-outputs-config '{"backend":"guidance"}' \
-    "$@"
+    "${SPEC[@]}" "$@"
