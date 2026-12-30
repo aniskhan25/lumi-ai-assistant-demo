@@ -90,7 +90,8 @@ def _mistral_grammar(module) -> None:
     A required or named choice must also call a tool at once (after optional thinking), as
     in OpenAI's API: mistral_common's `fcalls: content? (...)+` lets free text come first,
     and the model wrote text until max_tokens without a call (finish=length, job 24766360).
-    Its `content?` is dropped from `fcalls` then.
+    Its `content?` is dropped from `fcalls` then, and tool names are pinned to the request's
+    tools (mistral_common leaves them free for `required`: /.+/).
 
     The grammar is lark with token literals (<[9]>), which only the guidance backend reads:
     serve.sh sets --structured-outputs-config '{"backend":"guidance"}' (xgrammar failed to
@@ -117,6 +118,8 @@ def _mistral_grammar(module) -> None:
                     raise ValueError(f"Tool choice `{name}` not found in available tools.")
                 mode, force_tool_names = ToolChoiceEnum.required, True
                 parallel_tool_calls = False
+        if mode in (ToolChoiceEnum.required, ToolChoiceEnum.any) and json_schema is None:
+            force_tool_names = True
         lark = stock_lark(self, template, mode, tools, json_schema, parallel_tool_calls,
                           json_only, force_tool_names)
         if mode in (ToolChoiceEnum.required, ToolChoiceEnum.any) and json_schema is None:
