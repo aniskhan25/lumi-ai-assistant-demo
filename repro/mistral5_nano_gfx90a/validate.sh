@@ -46,7 +46,13 @@ echo "READY after ${SECONDS}s"
 grep -hE "GPU KV cache size|Maximum concurrency|Model loading took|Available KV cache" "${LOG}/server.log" | sort -u | tail -6
 
 module load Local-LAIF lumi-aif-singularity-bindings >/dev/null 2>&1
-RUN=(singularity exec -B /pfs "${CONTAINER}")
+# The plugin on PYTHONPATH: vllm bench loads the tokenizer through Nano's config.
+RUN=(singularity exec -B /pfs --env "PYTHONPATH=${HERE}:/opt/venv/lib/python3.12/site-packages" "${CONTAINER}")
+echo "=== one chat request (body on error) ==="
+curl -sS --max-time 300 "${URL}/v1/chat/completions" -H "Content-Type: application/json" \
+  -d '{"model":"'"${NAME}"'","messages":[{"role":"user","content":"What is 2+2? Answer briefly."}],"max_tokens":256,"reasoning_effort":"low"}' \
+  | tee "${LOG}/chat_once.json"; echo
+[ -z "${CHAT_ONLY:-}" ] || exit 0
 GSM8K="$(ls /scratch/${SLURM_JOB_ACCOUNT}/${USER}/hf-cache/hub/datasets--openai--gsm8k/snapshots/*/main/test-00000-of-00001.parquet | head -n1)"
 STATUS=0
 export PROBE_TEMPLATE_KWARGS=0
