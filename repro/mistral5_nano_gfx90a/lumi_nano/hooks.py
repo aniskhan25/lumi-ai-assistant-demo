@@ -70,6 +70,15 @@ def _base_router(module) -> None:
     module.get_moe_padding_mask = lambda num_tokens: None
 
 
+def _attention_config(module) -> None:
+    """The fork's AttentionConfig.sparse_mla_prefill_workspace_factor sizes the sparse-MQA
+    and indexer prefill workspaces in multiples of max_model_len; its VllmConfig sets 5
+    up to 256k tokens (else 2). 0.30 has no such field: a class-level default of 5
+    (LUMI serves at most 256k)."""
+    if not hasattr(module.AttentionConfig, "sparse_mla_prefill_workspace_factor"):
+        module.AttentionConfig.sparse_mla_prefill_workspace_factor = 5
+
+
 def _indexer_reserve(module) -> None:
     """lumi_ml4: without aiter nothing reads the indexer's decode-logits workspace (the
     Triton paged logits allocate their own output); reserve none (2 GiB a GCD at 131k)."""
@@ -154,6 +163,7 @@ HOOKS.setdefault("vllm.model_executor.warmup.flashinfer_autotune_cache", []).app
 HOOKS.setdefault("vllm.v1.attention.backends.mla.sparse_utils", []).append(_sparse_utils)
 HOOKS.setdefault("vllm.model_executor.layers.fused_moe.router.base_router", []).append(
     _base_router)
+HOOKS.setdefault("vllm.config.attention", []).append(_attention_config)
 HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
     [_indexer_reserve, _indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
