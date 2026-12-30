@@ -69,6 +69,63 @@ def _indexer_reserve(module) -> None:
                   {"_lumi_ml4_aiter_logits": aiter_logits})
 
 
+def _mistral_grammar(module) -> None:
+    """vLLM 0.30's MistralParser (--tool-call-parser / --reasoning-parser mistral) renders a
+    lark grammar for every chat request with mistral_common's
+    GrammarFactory.get_lark_from_jinja, without the `force_tool_names` argument that the
+    container's mistral_common 1.13.1 requires: every chat request failed with 400 (job
+    24696275). It also hands that call named tool choices, which the method refuses.
+    mistral_common's own resolver (grammar_factory._text_grammar_spec) does this:
+
+    - no tools, tool_choice auto, no JSON format: no grammar at all;
+    - a named tool choice: that tool only, mode required, force_tool_names=True;
+    - otherwise force_tool_names=False.
+
+    Here the same: the factory method gets the missing argument (and maps a named
+    choice), and the parser's grammar is dropped again for plain requests."""
+    import inspect
+
+    from mistral_common.guidance.grammar_factory import GrammarFactory
+    from mistral_common.protocol.instruct.tool_calls import NamedToolChoice, ToolChoiceEnum
+
+    from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+
+    stock_lark = GrammarFactory.get_lark_from_jinja
+    if "force_tool_names" not in inspect.signature(stock_lark).parameters:
+        return  # an older mistral_common that vLLM's call matches
+
+    def get_lark_from_jinja(self, template, mode, tools, json_schema, parallel_tool_calls,
+                            json_only, force_tool_names=None):
+        if force_tool_names is None:
+            force_tool_names = False
+            if isinstance(mode, NamedToolChoice):
+                name = mode.function.name
+                tools = [t for t in tools or [] if t.function.name == name]
+                if not tools:
+                    raise ValueError(f"Tool choice `{name}` not found in available tools.")
+                mode, force_tool_names = ToolChoiceEnum.required, True
+        return stock_lark(self, template, mode, tools, json_schema, parallel_tool_calls,
+                          json_only, force_tool_names)
+
+    GrammarFactory.get_lark_from_jinja = get_lark_from_jinja
+
+    cls = module.MistralParser
+    stock_adjust = cls.adjust_request
+
+    def adjust_request(self, request):
+        plain = (isinstance(request, ChatCompletionRequest)
+                 and not request._grammar_from_parser
+                 and not request.tools and request.tool_choice in (None, "auto")
+                 and request.structured_outputs is None
+                 and (request.response_format is None or request.response_format.type == "text"))
+        request = stock_adjust(self, request)
+        if plain and request._grammar_from_parser:
+            request.structured_outputs = None
+        return request
+
+    cls.adjust_request = adjust_request
+
+
 def _indexer_op(module) -> None:
     """Register the ROCm sparse indexer op without aiter. vLLM 0.30 does that itself only
     on gfx11 / gfx950 (_aiter_ops.register_ops_once), but every step in the op has a
@@ -265,6 +322,7 @@ HOOKS.setdefault("vllm.v1.kv_cache_interface", []).append(_kv_layer_config)
 HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
     [_indexer_reserve, _indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
+HOOKS.setdefault("vllm.parser.mistral", []).append(_mistral_grammar)
 HOOKS.setdefault("vllm.model_executor.layers.quantization.quark.quark", []).append(_quark_fp8_block)
 HOOKS.setdefault("vllm.v1.worker.utils", []).append(_kv_sharing_groups)
 HOOKS.setdefault("vllm.v1.worker.gpu.attn_utils", []).append(_mla_kv_sharing_v2)
