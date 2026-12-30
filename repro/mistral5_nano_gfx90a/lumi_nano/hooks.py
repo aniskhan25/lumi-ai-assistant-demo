@@ -79,6 +79,23 @@ def _attention_config(module) -> None:
         module.AttentionConfig.sparse_mla_prefill_workspace_factor = 5
 
 
+def _platform_block_alignment(module) -> None:
+    """0.30 sizes a hybrid model's attention block (>= one GDP state page) with the
+    platform's default attention backend, whose kernels take 16-token blocks; Nano's
+    sparse-MQA layers and their indexer read 64-token pages. Its CUDA override of this
+    hook exists for the same kind of constraint (kpool indexer pages)."""
+    cls = module.Platform
+    stock = cls._get_indexer_block_alignment.__func__
+
+    def _get_indexer_block_alignment(klass, vllm_config):
+        text = getattr(vllm_config.model_config, "hf_text_config", None)
+        if getattr(text, "hybrid_layer_pattern", None):
+            return 64
+        return stock(klass, vllm_config)
+
+    cls._get_indexer_block_alignment = classmethod(_get_indexer_block_alignment)
+
+
 def _indexer_reserve(module) -> None:
     """lumi_ml4: without aiter nothing reads the indexer's decode-logits workspace (the
     Triton paged logits allocate their own output); reserve none (2 GiB a GCD at 131k)."""
@@ -164,6 +181,7 @@ HOOKS.setdefault("vllm.v1.attention.backends.mla.sparse_utils", []).append(_spar
 HOOKS.setdefault("vllm.model_executor.layers.fused_moe.router.base_router", []).append(
     _base_router)
 HOOKS.setdefault("vllm.config.attention", []).append(_attention_config)
+HOOKS.setdefault("vllm.platforms.interface", []).append(_platform_block_alignment)
 HOOKS.setdefault("vllm.v1.attention.ops.rocm_aiter_mla_sparse", []).extend(
     [_indexer_reserve, _indexer_op, _indexer_logits])
 HOOKS.setdefault("vllm.model_executor.layers.sparse_attn_indexer", []).append(_indexer_gate)
