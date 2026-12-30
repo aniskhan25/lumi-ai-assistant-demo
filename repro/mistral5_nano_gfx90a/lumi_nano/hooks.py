@@ -190,7 +190,13 @@ def _speculative_config(module) -> None:
     """MTP for Nano (--speculative-config '{"method":"mtp",...}'): the draft config comes
     from SpeculativeConfig.hf_config_override, which in the fork maps a Mistral Large 5
     target with an `mtp` block to get_mistral_large_5_mtp_config (the shadowed
-    configs/mistral.py has it); 0.30's override does not know the model."""
+    configs/mistral.py has it); 0.30's override does not know the model. The method is then
+    re-detected from the draft's model_type, which must be one of MTPModelTypes (read with
+    get_args at call time), as the fork lists it."""
+    from typing import Literal, get_args
+
+    if "mistral_large5_mtp" not in get_args(module.MTPModelTypes):
+        module.MTPModelTypes = Literal[get_args(module.MTPModelTypes) + ("mistral_large5_mtp",)]
     cls = module.SpeculativeConfig
     stock = cls.hf_config_override
 
