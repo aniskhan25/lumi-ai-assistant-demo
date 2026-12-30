@@ -56,6 +56,21 @@ def main() -> int:
         print(f"  step {step}: |dlogprob| top-5 " + " ".join(f"{d:.3f}" for d in deltas))
     ok = agree >= 1 and worst < 0.25
     print("TINY OK" if ok else "TINY FAILED", f"(step-0 worst {worst:.3f})")
+    if os.environ.get("BENCH"):
+        # Rough decode speed: fresh random 512-token prompts (no cache hits), 256 tokens.
+        import random
+
+        rng = random.Random(time.time_ns())
+        for users in (1, 32):
+            prompts = [TokensPrompt(prompt_token_ids=[1] + [rng.randrange(1000, 100000)
+                                                            for _ in range(511)])
+                       for _ in range(users)]
+            t = time.time()
+            outs = llm.generate(prompts, SamplingParams(max_tokens=256, temperature=0.0,
+                                                        ignore_eos=True), use_tqdm=False)
+            dt = time.time() - t
+            n_out = sum(len(o.outputs[0].token_ids) for o in outs)
+            print(f"BENCH users {users}: {n_out / dt:.1f} tok/s output ({dt:.1f} s)")
     return 0 if ok else 1
 
 
