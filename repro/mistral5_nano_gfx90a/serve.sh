@@ -1,0 +1,37 @@
+#!/bin/bash
+# Serve Mistral 5 Nano Preview on 2 GCDs (TP=2, one MI250X card) from the LAIF image with
+# the plugin on PYTHONPATH (development form; phase 5 builds an image like ML4's).
+# Run inside an allocation with 2 GPUs, e.g. from validate.sh, or:
+#   salloc -p small-g -N1 --gpus-per-node=2 --cpus-per-task=14 --mem=120G -t 2:00:00
+#   repro/mistral5_nano_gfx90a/serve.sh [extra vllm serve arguments]
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+MODEL="${MODEL:-/flash/${SLURM_JOB_ACCOUNT:-project_462000131}/${USER}/NemoChonk-Nano-95B-A7B-Preview}"
+MODEL="$(readlink -f "${MODEL}")"
+CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
+PORT="${PORT:-8000}"
+[ -f "${MODEL}/params.json" ] || { echo "MODEL=${MODEL}: no params.json"; exit 1; }
+module load Local-LAIF lumi-aif-singularity-bindings >/dev/null 2>&1
+echo "API: http://$(hostname):${PORT}/v1 (ready when the log shows 'Application startup complete')"
+export VLLM_USE_BREAKABLE_CUDAGRAPH=1    # CUDA graphs around the plugin's ops (wrong tokens without)
+export OMP_NUM_THREADS=1                 # vLLM 0.30's threaded weight copies defeat Lustre read-ahead
+export VLLM_ENGINE_READY_TIMEOUT_S=3600
+export TRITON_CACHE_DIR="/tmp/triton-${SLURM_JOB_ID}" VLLM_CACHE_ROOT="/tmp/vllm-cache-${SLURM_JOB_ID}"
+export MIOPEN_CUSTOM_CACHE_DIR="/tmp/miopen-cache-${USER}" MIOPEN_USER_DB_PATH="/tmp/miopen-config-${USER}"
+SHM="/tmp/shm-${SLURM_JOB_ID}"
+mkdir -p "${SHM}"
+exec srun --ntasks=1 --overlap --kill-on-bad-exit=1 \
+  singularity exec -B /pfs -B "${SHM}:/dev/shm" \
+  --env "PYTHONPATH=${HERE}:/opt/venv/lib/python3.12/site-packages" "${CONTAINER}" \
+  bash -c 'export HIP_VISIBLE_DEVICES="${ROCR_VISIBLE_DEVICES}"; exec vllm serve "$@"' bash \
+    "${MODEL}" --served-model-name mistral-5-nano --host 0.0.0.0 --port "${PORT}" \
+    --tokenizer-mode mistral --config-format mistral --load-format mistral --dtype bfloat16 \
+    --tensor-parallel-size 2 \
+    --max-model-len "${MAX_MODEL_LEN:-131072}" --max-num-seqs 64 --max-num-batched-tokens 4096 \
+    --gpu-memory-utilization 0.90 \
+    --no-enable-prefix-caching \
+    --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,40,48,56,64]}' \
+    --enable-prompt-tokens-details \
+    --enable-auto-tool-choice --tool-call-parser mistral --reasoning-parser mistral \
+    --structured-outputs-config '{"backend":"guidance"}' \
+    "$@"

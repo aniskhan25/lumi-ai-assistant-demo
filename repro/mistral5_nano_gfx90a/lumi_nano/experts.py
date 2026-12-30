@@ -135,6 +135,10 @@ class NanoMxfp4Experts(nn.Module):
         out = hidden_states.new_zeros(T, self.hidden_size)
         if T == 0:
             return out
+        # CUDA-graph pad rows can hold NaN; NaN keys give a row duplicate expert ids, which
+        # triton_kernels' bitmatrix routing collapses (V4.1's ROUTER_GUARD, ML4's
+        # _router_guard). Out of place: the op declares no mutated inputs.
+        router_logits = torch.nan_to_num(router_logits, nan=0.0)
         topk_weights, topk_ids = self.routing_function(
             hidden_states, router_logits, self.top_k, True)
         routing_data, gather, scatter = make_routing_data(topk_ids, topk_weights, self.num_experts)
