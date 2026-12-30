@@ -82,7 +82,14 @@ def _mistral_grammar(module) -> None:
     - otherwise force_tool_names=False.
 
     Here the same: the factory method gets the missing argument (and maps a named
-    choice), and the parser's grammar is dropped again for plain requests."""
+    choice), and the parser's grammar is dropped again for plain requests. A named choice
+    also gets exactly one call (parallel_tool_calls off): its grammar is
+    `think? content? ([TOOL_CALLS] name [ARGS] {json})+`, and with `+` the model repeated
+    the same call until max_tokens (hundreds of get_time calls, job 24763714).
+
+    The grammar is lark with token literals (<[9]>), which only the guidance backend reads:
+    serve.sh sets --structured-outputs-config '{"backend":"guidance"}' (xgrammar failed to
+    compile it: 500)."""
     import inspect
 
     from mistral_common.guidance.grammar_factory import GrammarFactory
@@ -104,6 +111,7 @@ def _mistral_grammar(module) -> None:
                 if not tools:
                     raise ValueError(f"Tool choice `{name}` not found in available tools.")
                 mode, force_tool_names = ToolChoiceEnum.required, True
+                parallel_tool_calls = False
         return stock_lark(self, template, mode, tools, json_schema, parallel_tool_calls,
                           json_only, force_tool_names)
 
