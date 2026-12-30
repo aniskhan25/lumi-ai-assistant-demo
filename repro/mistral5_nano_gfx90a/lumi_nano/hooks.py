@@ -252,6 +252,17 @@ def _nano_indexer(module) -> None:
     module.SparseAttnIndexer = SparseAttnIndexer
 
 
+def _nano_sparse_mqa(module) -> None:
+    """The fork registers its sparse-MQA backend under a new enum name; 0.30's
+    AttentionBackendEnum is fixed and resolves out-of-tree backends through CUSTOM.
+    Only one CUSTOM backend can exist per process: Nano has one."""
+    from vllm.v1.attention.backends.registry import AttentionBackendEnum, register_backend
+
+    cls = module.MistralSparseMQABackend
+    cls.get_name = staticmethod(lambda: "CUSTOM")
+    register_backend(AttentionBackendEnum.CUSTOM)(cls)
+
+
 def _nano_moe(module) -> None:
     from .experts import patch_moe_module
 
@@ -264,4 +275,5 @@ VENDORED_HOOKS = {
     f"{_ML5}.model": [_nano_model],
     f"{_ML5}.indexer": [_nano_indexer],
     f"{_ML5}.moe": [_nano_moe],
+    f"{_ML5}.sparse_mqa": [_nano_sparse_mqa],
 }
