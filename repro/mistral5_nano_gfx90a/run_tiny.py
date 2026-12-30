@@ -2,7 +2,7 @@
 and agrees with the pure-torch reference on the same prompt ids.
 
     python ref/nano_ref.py <ckpt> --tokens 8 --dump ref.json        # reference
-    python run_tiny.py <ckpt> ref.json [tp] [eager|graphs]          # this
+    python run_tiny.py <ckpt> ref.json [tp] [eager|compile|graphs|full]  # this
 
 Compares greedy ids and, per step, the logprobs of the reference's top-5 tokens (vLLM's
 top-20 must contain them). bf16 activations with MXFP4 experts in both; the reference
@@ -31,7 +31,9 @@ def main() -> int:
         tensor_parallel_size=tp, max_model_len=8192, max_num_seqs=8,
         max_num_batched_tokens=4096, gpu_memory_utilization=0.85,
         enforce_eager=mode == "eager", enable_prefix_caching=False,
-        compilation_config=None if mode == "eager" else {"cudagraph_mode": "PIECEWISE"},
+        compilation_config={"eager": None, "compile": {"cudagraph_mode": "NONE"},
+                            "graphs": {"cudagraph_mode": "PIECEWISE"},
+                            "full": {"cudagraph_mode": "FULL_AND_PIECEWISE"}}[mode],
     )
     print(f"engine up in {time.time() - t0:.0f} s", flush=True)
     n = len(ref["greedy"])
