@@ -281,6 +281,12 @@ def _nano_sparse_mqa(module) -> None:
     register_backend(AttentionBackendEnum.CUSTOM)(cls)
 
 
+def _nano_gdp(module) -> None:
+    """The fork pre-compiles o_norm's keys of a newer gated-norm kernel (groups tiled per
+    row, vllm#67733); 0.30's kernel has no such keys and compiles on first use."""
+    module.MistralGDPAttention._register_jit_warmup = lambda self, vllm_config: None
+
+
 def _nano_moe(module) -> None:
     from .experts import patch_moe_module
 
@@ -293,5 +299,6 @@ VENDORED_HOOKS = {
     f"{_ML5}.model": [_nano_model],
     f"{_ML5}.indexer": [_nano_indexer],
     f"{_ML5}.moe": [_nano_moe],
+    f"{_ML5}.gdp": [_nano_gdp],
     f"{_ML5}.sparse_mqa": [_nano_sparse_mqa],
 }
