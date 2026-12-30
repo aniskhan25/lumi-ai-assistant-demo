@@ -12,8 +12,9 @@
 # What the Mistral tool / reasoning parsers cost in decode: one server (the prod branch's
 # serve.sh, its image), chat (parsers on) against /v1/completions (no parsers) at 1 and 64
 # users, then chat at 64 again for drift. A fresh --seed per phase: no prefix-cache hits
-# across phases. Then the tool-call check. PYTHONPATH=$PROD loads the prod branch's plugin
-# source over the image's (a hook change without an image build). From the repository root:
+# across phases. Then the tool-call check. SRC=<plugin checkout> loads that lumi_ml4 source
+# over the image's (a hook change without an image build); the LAIF image takes the
+# variable only as SINGULARITYENV_PYTHONPATH (a plain PYTHONPATH does not reach it). From the repository root:
 #
 #   PROD=/path/to/prod-clone IMAGE=/path/to/image.sif sbatch repro/mistral_large4_gfx90a/bench_parsers.sh
 set -euo pipefail
@@ -29,12 +30,12 @@ mkdir -p "${LOG}"
 git -C "${PROD}" log --oneline -1 | tee "${LOG}/prod_commit.txt"
 echo "image ${IMAGE}"
 
-export PYTHONPATH="${PROD}"
+[ -n "${SRC:-}" ] && export SINGULARITYENV_PYTHONPATH="${SRC}:/opt/venv/lib/python3.12/site-packages"
 (cd "${PROD}" && SLURM_SUBMIT_DIR="${PROD}" IMAGE="${IMAGE}" MODEL="${MODEL}" bash serve.sh) \
   > "${LOG}/server.log" 2>&1 &
 SERVER=$!
 trap 'kill ${SERVER} 2>/dev/null || true' EXIT
-unset PYTHONPATH
+unset SINGULARITYENV_PYTHONPATH
 URL="http://$(scontrol show hostnames "${SLURM_JOB_NODELIST}" | head -n 1):8000"
 SECONDS=0
 until curl -fsS --max-time 5 "${URL}/v1/models" >/dev/null 2>&1; do
@@ -45,7 +46,7 @@ until curl -fsS --max-time 5 "${URL}/v1/models" >/dev/null 2>&1; do
   sleep 10
 done
 echo "READY after ${SECONDS}s"
-grep -m1 -o "lumi_ml4.*" "${LOG}/server.log" | head -1 || true
+echo "plugin source: ${SRC:-image}"
 
 module load Local-LAIF lumi-aif-singularity-bindings
 RUN=(singularity exec "${IMAGE}")
