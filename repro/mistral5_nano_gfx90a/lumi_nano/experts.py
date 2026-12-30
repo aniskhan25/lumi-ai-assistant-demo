@@ -71,6 +71,9 @@ class NanoMxfp4Experts(nn.Module):
         self.moe_config = SimpleNamespace(num_experts=E, num_local_experts=E)
         self.expert_map_manager = SimpleNamespace(num_redundant_experts=0)
         self._ready = False
+        assert prefix not in _LAYERS, f"duplicate MoE layer name {prefix}"
+        _LAYERS[prefix] = self
+        _register_op()
 
     # -- loading ------------------------------------------------------------------
     def load_weights(self, weights):
@@ -112,6 +115,16 @@ class NanoMxfp4Experts(nn.Module):
 
     # -- forward ------------------------------------------------------------------
     def forward(self, hidden_states: torch.Tensor, router_logits: torch.Tensor) -> torch.Tensor:
+        """Routing and both GEMMs run inside one opaque op (torch.compile cannot trace
+        triton_kernels, as vLLM's FusedMoE hides them in moe_forward); the TP
+        all-reduce stays outside, where vLLM's compiler sees it."""
+        out = torch.ops.vllm.lumi_nano_moe(hidden_states, router_logits, self.prefix)
+        if self.tp_size > 1:
+            out = tensor_model_parallel_all_reduce(out)
+        return out
+
+    def forward_impl(self, hidden_states: torch.Tensor,
+                     router_logits: torch.Tensor) -> torch.Tensor:
         from triton_kernels.matmul_ogs import matmul_ogs
 
         from vllm.model_executor.layers.fused_moe.experts.gpt_oss_triton_kernels_moe import (
@@ -133,9 +146,34 @@ class NanoMxfp4Experts(nn.Module):
         matmul_ogs(h, self.w2, None, routing_data, scatter_indx=scatter,
                    precision_config=self.pc2, gammas=routing_data.gate_scal,
                    y=out.view(1, T, self.hidden_size))
-        if self.tp_size > 1:
-            out = tensor_model_parallel_all_reduce(out)
         return out
+
+
+_LAYERS: dict[str, "NanoMxfp4Experts"] = {}
+
+
+def _moe_op(hidden_states: torch.Tensor, router_logits: torch.Tensor,
+            layer_name: str) -> torch.Tensor:
+    return _LAYERS[layer_name].forward_impl(hidden_states, router_logits)
+
+
+def _moe_op_fake(hidden_states: torch.Tensor, router_logits: torch.Tensor,
+                 layer_name: str) -> torch.Tensor:
+    return torch.empty_like(hidden_states)
+
+
+def _register_op() -> None:
+    from vllm.platforms import current_platform
+    from vllm.utils.torch_utils import direct_register_custom_op
+
+    try:
+        torch.ops.vllm.lumi_nano_moe
+        return
+    except (AttributeError, RuntimeError):
+        pass
+    direct_register_custom_op(op_name="lumi_nano_moe", op_func=_moe_op, mutates_args=[],
+                              fake_impl=_moe_op_fake,
+                              dispatch_key=current_platform.dispatch_key)
 
 
 def clamped_relu2(x: torch.Tensor, scale: float) -> torch.Tensor:
