@@ -5,13 +5,14 @@ parameters, 6.7B active, 1M context) on LUMI-G. It runs through a plugin on LAIF
 `lumi-multitorch` 20261203 (vLLM 0.30), built the way `prod/mistral-large4-gfx90a`
 (`lumi_ml4`) is. Language model first; vision later.
 
-> **Status (2026-12-30): phase 1 done. The full model runs on TP=2 (one MI250X card)
-> and matches a pure-torch reference token for token, under CUDA graphs too.**
+> **Status (2026-12-31): phase 2 done. Served on TP=2 (one MI250X card), it passes
+> GSM8K 98 %, needles 12/12 to 111k tokens, smoke 12/12 and tools 12/13 (the miss was the
+> check: fixed), at 28 / 380 / 544 tok/s with 1 / 32 / 64 users.** Phase 1 matched the
+> full model to a pure-torch reference token for token, under CUDA graphs too.
 > - Phase 0 (no GPU) said go: every NVIDIA-only kernel in Mistral's fork has a Triton or
 >   torch path next to it.
 > - The licence allows our testing; **production on Aitta needs a decision about the
 >   licence first** (see the end).
-> - First speed, untuned: 18.5 tok/s with 1 user, 176 tok/s with 32 (see Phase 1).
 
 ## The checkpoint
 
@@ -176,6 +177,39 @@ DEV_ENV="--env VLLM_USE_BREAKABLE_CUDAGRAPH=1" repro/mistral5_nano_gfx90a/dev.sh
   python $R/run_tiny.py $F/nano-7sub $R/out/ref7.json 2 full
 ```
 
+## Phase 2: served and validated
+
+`validate.sh` (one small-g job, 2 GCDs) starts `serve.sh` and runs ML4's checks through
+the API. Job 24795696, commit 8746a7d:
+
+- **Setup:** TP=2, `FULL_AND_PIECEWISE` graphs, async scheduling, 131k context, 64
+  sequences, no prefix caching, Mistral tool and reasoning parsers with guidance.
+  - Weights load in 44 s; the engine is up in 5 minutes.
+  - The KV cache holds 3.0 M tokens: 23 requests at the full 131k context. Only the 8
+    sparse-MQA layers keep a KV cache.
+- **Smoke** 12/12.
+- **GSM8K** 98 % (200 questions, 4096 tokens, 64 concurrent; 1 garbled answer). No
+  non-finite logprobs.
+- **Needles** 12/12 at 16k / 31k / 62k / 111k tokens. TTFT is 4 / 7 / 14 / 26 s.
+- **Tools and reasoning** 12/13 + 3/3 optional:
+  - The one miss was "−7 °C" written with U+2212, which `eval/tool_call_check.py` now
+    accepts.
+  - Reasoning effort low / high / max gives 72 / 152 / 218 chars of reasoning.
+- **Decode** (chat, 1024:512 random prompts, fresh seeds):
+
+  | users | output tok/s | median TPOT | mean TTFT |
+  |---|---|---|---|
+  | 1 | 28.3 | 33.9 ms | 0.75 s |
+  | 32 | 380 | 67.5 ms | 7.2 s |
+  | 64 | 544 | 90.4 ms | 11.4 s |
+
+  For scale: prod ML4 gives 17.5 / 195 / 281 tok/s on 2 nodes (16 GCDs).
+
+**What it took:** ML4's `_mistral_grammar` hook, unchanged. Without it every chat request
+got a 400: vLLM 0.30's Mistral parser calls mistral_common 1.13.1's grammar factory without
+`force_tool_names`. The MoE op also clears NaN router logits from CUDA-graph pad rows (as
+V4.1's ROUTER_GUARD does).
+
 ## Chat API (`tools/tok_check.py`, in the container)
 
 - The container's mistral_common 1.13.1 loads Nano's `tekken.json`: v15, 262 144 vocab
@@ -216,6 +250,9 @@ DEV_ENV="--env VLLM_USE_BREAKABLE_CUDAGRAPH=1" repro/mistral5_nano_gfx90a/dev.sh
 - `run_tiny.py`: a checkpoint in vLLM against a reference dump; `BENCH=1` adds a rough
   decode timing. `check_import.py`: the plugin loads and the config adapts.
 - `hold_gpu.sh`, `dev.sh`: hold two dev-g GCDs and run commands on them in the container.
+- `serve.sh`: `vllm serve` on 2 GCDs from the LAIF image, plugin on PYTHONPATH.
+- `validate.sh`: serve and check (smoke, GSM8K, needles, tools, decode sweep);
+  `CHAT_ONLY=1` stops after one printed chat request. `eval/`: ML4's check scripts.
 - `tests/run_ref.sh`: the reference on the full checkpoint (sbatch, 4 GCDs).
 - `tools/import_gap.py`: lists the fork's vllm imports and checks them in a container.
 - `tools/tok_check.py`: tokenizer and reasoning-effort check against the container's

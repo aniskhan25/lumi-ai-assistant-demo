@@ -124,7 +124,8 @@ for stream in (False, True):
                  "content": json.dumps({"city": "Helsinki", "temperature": -7, "unit": "celsius",
                                         "conditions": "light snow"})}]
             r = chat(msgs, stream, tools=TOOLS)
-            check(f"{tag}: answer after tool result", not r["tool_calls"] and "-7" in r["content"]
+            check(f"{tag}: answer after tool result", not r["tool_calls"]
+                  and ("-7" in r["content"] or "\u22127" in r["content"])  # Nano writes U+2212
                   and r["finish"] == "stop" and clean(r),
                   f"finish={r['finish']} content={r['content'][:120]!r}")
         else:
