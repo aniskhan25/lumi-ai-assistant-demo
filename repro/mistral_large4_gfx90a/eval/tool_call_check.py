@@ -133,14 +133,16 @@ for stream in (False, True):
         r = chat([{"role": "user", "content": "Say hello."}], stream, tools=TOOLS,
                  tool_choice="required")
         check(f"{tag}: tool_choice required", r["tool_calls"] and all(args_of(c) for c in r["tool_calls"]),
-              f"calls={[(c['name'], c['arguments']) for c in r['tool_calls']]} "
-              f"content={r['content'][:60]!r}")
+              f"finish={r['finish']} calls={[(c['name'], c['arguments']) for c in r['tool_calls']][:4]} "
+              f"reasoning={len(r['reasoning'])} chars content={r['content'][:60]!r}")
 
         r = chat(WEATHER, stream, tools=TOOLS,
                  tool_choice={"type": "function", "function": {"name": "get_time"}})
-        check(f"{tag}: tool_choice named", r["tool_calls"] and r["tool_calls"][0]["name"] == "get_time"
-              and args_of(r["tool_calls"][0]) is not None,
-              f"calls={[(c['name'], c['arguments']) for c in r['tool_calls']]}")
+        check(f"{tag}: tool_choice named", len(r["tool_calls"]) == 1
+              and r["tool_calls"][0]["name"] == "get_time" and args_of(r["tool_calls"][0]) is not None
+              and r["finish"] in ("tool_calls", "stop"),
+              f"finish={r['finish']} {len(r['tool_calls'])} calls, first "
+              f"{[(c['name'], c['arguments']) for c in r['tool_calls']][:2]}")
 
         r = chat([{"role": "user", "content": "What is 17 * 23? Reply with the number only."}], stream)
         check(f"{tag}: reasoning separated", r["reasoning"] and "391" in r["content"] and clean(r),
