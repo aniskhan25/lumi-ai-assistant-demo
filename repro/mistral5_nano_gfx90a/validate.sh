@@ -18,6 +18,10 @@
 # 16k / 31k / 62k / 114k). Reported, not gated yet (phase 3): tool calls and reasoning
 # effort, decode sweep at 1 / 32 / 64 users (1024:512 random prompts, a fresh --seed per
 # phase so no phase reuses another's prompts).
+#
+# CHECKS=0: skip the checks (tuning runs: decode sweep only). PROFILE=1: torch profiler
+# over 64-token decodes at PROF_CONC users (default "1 32"), traces to ${LOG}/prof/c<N>
+# (summarise with tools/prof_summary.py). CONCURRENCIES: the sweep (default "1 32 64").
 set -euo pipefail
 
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
@@ -29,7 +33,9 @@ LOG="${REPO}/benchmarks/results/nano/validate_${SLURM_JOB_ID}"
 mkdir -p "${LOG}"
 git -C "${REPO}" log --oneline -1 | tee "${LOG}/commit.txt"
 
-MODEL="${MODEL}" bash "${HERE}/serve.sh" "$@" > "${LOG}/server.log" 2>&1 &
+EXTRA=()
+[ "${PROFILE:-0}" = 1 ] && EXTRA+=(--profiler-config "{\"profiler\":\"torch\",\"torch_profiler_dir\":\"${LOG}/prof\",\"torch_profiler_with_stack\":false,\"ignore_frontend\":true,\"delay_iterations\":4}")
+MODEL="${MODEL}" bash "${HERE}/serve.sh" "${EXTRA[@]}" "$@" > "${LOG}/server.log" 2>&1 &
 SERVER=$!
 trap 'kill ${SERVER} 2>/dev/null || true' EXIT
 URL="http://$(hostname):8000"
@@ -56,14 +62,16 @@ curl -sS --max-time 300 "${URL}/v1/chat/completions" -H "Content-Type: applicati
 GSM8K="$(ls /scratch/${SLURM_JOB_ACCOUNT}/${USER}/hf-cache/hub/datasets--openai--gsm8k/snapshots/*/main/test-00000-of-00001.parquet | head -n1)"
 STATUS=0
 export PROBE_TEMPLATE_KWARGS=0
-"${RUN[@]}" python "${HERE}/eval/smoke.py" "${URL}" "${NAME}" | tee "${LOG}/smoke.txt" || STATUS=1
-"${RUN[@]}" python "${HERE}/eval/probe.py" --base-url "${URL}" --model "${NAME}" \
-  --gsm8k-parquet "${GSM8K}" --gsm8k-n 200 --gsm8k-max-tokens 4096 --concurrency 64 \
-  --timeout 3600 --out "${LOG}/probe.json" || STATUS=1
-"${RUN[@]}" python "${HERE}/eval/long_context_check.py" "${URL}" "${NAME}" "${GSM8K}" \
-  ${LONG_LENGTHS:-16000 31000 62000 114000} | tee "${LOG}/long.txt" || STATUS=1
-"${RUN[@]}" python "${HERE}/eval/tool_call_check.py" "${URL}" "${NAME}" | tee "${LOG}/tools.txt" \
-  || echo "TOOLS FAILED (reported only until phase 3)"
+if [ "${CHECKS:-1}" = 1 ]; then
+  "${RUN[@]}" python "${HERE}/eval/smoke.py" "${URL}" "${NAME}" | tee "${LOG}/smoke.txt" || STATUS=1
+  "${RUN[@]}" python "${HERE}/eval/probe.py" --base-url "${URL}" --model "${NAME}" \
+    --gsm8k-parquet "${GSM8K}" --gsm8k-n 200 --gsm8k-max-tokens 4096 --concurrency 64 \
+    --timeout 3600 --out "${LOG}/probe.json" || STATUS=1
+  "${RUN[@]}" python "${HERE}/eval/long_context_check.py" "${URL}" "${NAME}" "${GSM8K}" \
+    ${LONG_LENGTHS:-16000 31000 62000 114000} | tee "${LOG}/long.txt" || STATUS=1
+  "${RUN[@]}" python "${HERE}/eval/tool_call_check.py" "${URL}" "${NAME}" | tee "${LOG}/tools.txt" \
+    || echo "TOOLS FAILED (reported only until phase 3)"
+fi
 bench() {  # concurrency, prompts, result name, seed
   "${RUN[@]}" vllm bench serve --backend openai-chat --endpoint /v1/chat/completions \
     --base-url "${URL}" --model "${NAME}" --tokenizer "${MODEL}" --tokenizer-mode mistral \
@@ -78,5 +86,24 @@ for c in ${CONCURRENCIES:-1 32 64}; do
   n=$((c * 2)); [ "${n}" -lt 4 ] && n=4
   echo "=== bench c=${c} n=${n} ==="; bench "${c}" "${n}" "serve_c${c}" "$((c + 100 + RANDOM))"
 done
+if [ "${PROFILE:-0}" = 1 ]; then
+  decode() {  # n concurrent 64-token decodes
+    local pids=()
+    for _ in $(seq "$1"); do
+      curl -s -m 600 "${URL}/v1/chat/completions" -H "Content-Type: application/json" -d \
+        '{"model":"'"${NAME}"'","messages":[{"role":"user","content":"Tell a long story about the sea."}],"max_tokens":64,"ignore_eos":true,"reasoning_effort":"low"}' \
+        > /dev/null & pids+=($!)
+    done; wait "${pids[@]}"
+  }
+  decode 4
+  for c in ${PROF_CONC:-1 32}; do
+    curl -s -m 300 -X POST "${URL}/start_profile" || STATUS=1
+    decode "${c}"
+    curl -s -m 600 -X POST "${URL}/stop_profile" || STATUS=1
+    sleep 60
+    mkdir -p "${LOG}/prof/c${c}"; find "${LOG}/prof" -maxdepth 1 -type f -exec mv {} "${LOG}/prof/c${c}/" \;
+    echo "PROFILE c=${c}: $(ls "${LOG}/prof/c${c}" | wc -l) files"
+  done
+fi
 echo "VALIDATE STATUS=${STATUS} (results in ${LOG})"
 exit "${STATUS}"
