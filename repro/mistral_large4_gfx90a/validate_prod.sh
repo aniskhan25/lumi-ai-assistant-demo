@@ -16,7 +16,9 @@
 #   PROD=/path/to/prod-clone sbatch repro/mistral_large4_gfx90a/validate_prod.sh [extra vllm serve arguments]
 #
 # Checks: smoke, tool calls and reasoning (eval/tool_call_check.py), GSM8K 200 (4096 tokens, 64 concurrent), needles at LONG_LENGTHS (default
-# 16k / 31k / 62k / 114k), decode sweep at 1 / 32 / 64 users (1024:512 random prompts).
+# 16k / 31k / 62k / 114k), decode sweep at 1 / 32 / 64 users (1024:512 random prompts, a
+# fresh --seed per phase: phases with one seed reused earlier prompts from the prefix cache,
+# 44-75 % hits, which flattered TTFT and throughput up to job 24766360).
 set -euo pipefail
 
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
@@ -59,19 +61,19 @@ export PROBE_TEMPLATE_KWARGS=0
   --timeout 3600 --out "${LOG}/probe.json" || STATUS=1
 "${RUN[@]}" python "${HERE}/eval/long_context_check.py" "${URL}" "${NAME}" "${GSM8K}" \
   ${LONG_LENGTHS:-16000 31000 62000 114000} | tee "${LOG}/long.txt" || STATUS=1
-bench() {  # concurrency, prompts, result name
+bench() {  # concurrency, prompts, result name, seed
   "${RUN[@]}" vllm bench serve --backend openai-chat --endpoint /v1/chat/completions \
     --base-url "${URL}" --model "${NAME}" --tokenizer "${MODEL}" --tokenizer-mode mistral \
     --dataset-name random --random-input-len 1024 --random-output-len 512 --ignore-eos \
-    --num-prompts "$2" --max-concurrency "$1" \
+    --num-prompts "$2" --max-concurrency "$1" --seed "$4" \
     --percentile-metrics ttft,tpot,itl,e2el --metric-percentiles 50,99 \
     --save-result --result-dir "${LOG}" --result-filename "$3.json" \
     | grep -E "Output token throughput|Mean TTFT|Median TPOT|P99 TPOT|Successful|Error" || STATUS=1
 }
-echo "=== warm-up ==="; bench 4 4 warmup
+echo "=== warm-up ==="; bench 4 4 warmup 1
 for c in ${CONCURRENCIES:-1 32 64}; do
   n=$((c * 2)); [ "${n}" -lt 4 ] && n=4
-  echo "=== bench c=${c} n=${n} ==="; bench "${c}" "${n}" "serve_c${c}"
+  echo "=== bench c=${c} n=${n} ==="; bench "${c}" "${n}" "serve_c${c}" "$((c + 100))"
 done
 echo "VALIDATE STATUS=${STATUS} (results in ${LOG})"
 exit "${STATUS}"
