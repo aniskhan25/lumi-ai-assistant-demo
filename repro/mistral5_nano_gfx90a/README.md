@@ -1,15 +1,17 @@
-# Mistral 5 Nano Preview on LUMI-G (MI250X, gfx90a): phase 0
+# Mistral 5 Nano Preview on LUMI-G (MI250X, gfx90a)
 
 Goal: serve Mistral 5 Nano Preview (`mistralai/NemoChonk-Nano-95B-A7B-Preview`, 95.2B
 parameters, 6.7B active, 1M context) on LUMI-G. It runs through a plugin on LAIF's
 `lumi-multitorch` 20261203 (vLLM 0.30), built the way `prod/mistral-large4-gfx90a`
 (`lumi_ml4`) is. Language model first; vision later.
 
-> **Status (2026-12-30): phase 0 (no GPU) says go, on TP=2 (one MI250X card), not one
-> GCD.** Every NVIDIA-only kernel in Mistral's fork has a Triton or torch path next to
-> it, and the gap to vLLM 0.30 is smaller than ML4's was. The licence allows our testing;
-> **production on Aitta needs a decision about the licence first** (see the end).
-> Phase 1 (tiny config against torch) is next.
+> **Status (2026-12-30): phase 1 done. The full model runs on TP=2 (one MI250X card)
+> and matches a pure-torch reference token for token, under CUDA graphs too.**
+> - Phase 0 (no GPU) said go: every NVIDIA-only kernel in Mistral's fork has a Triton or
+>   torch path next to it.
+> - The licence allows our testing; **production on Aitta needs a decision about the
+>   licence first** (see the end).
+> - First speed, untuned: 18.5 tok/s with 1 user, 176 tok/s with 32 (see Phase 1).
 
 ## The checkpoint
 
@@ -61,8 +63,8 @@ for ML5, though the fork has one for ML4 and DeepSeek-V4.1.
   - A short conv on q/k/v (kernel 4), softplus decay and a mamba2-style output gate.
 - **8 × `*`, sparse MQA attention (DSA):**
   - On layers 5, 12, 21, 30, 39, 48, 57 and 64.
-  - 16 q heads × 256 and 1 KV head, no RoPE at all.
-  - Output gate.
+  - 16 q heads × 256 and 1 KV head, no RoPE at all, no output gate (`wo_gate` is on the
+    GDP layers only).
   - Top-2048 from an indexer (4 heads × 128, LayerNorm with bias). Each of the 8 layers
     has its own indexer: `sharing` is "full" exactly there.
   - The checkpoint asks for an FP8 indexer and an FP8 KV cache.
@@ -83,9 +85,9 @@ for ML5, though the fork has one for ML4 and DeepSeek-V4.1.
 | piece | fork's NVIDIA path | path for gfx90a | work |
 |---|---|---|---|
 | GDP prefill and decode | cuDNN `gdp`, FlashInfer `cake_gdp` | the fork's own fallback: the 3 Householder updates become 3 steps of FLA's Triton gated delta rule (`chunk_gated_delta_rule`, `fused_recurrent_gated_delta_rule`), which 0.30 has in `vllm.third_party.flash_linear_attention` | low: Qwen3.8's GDN ran these on gfx90a |
-| sparse MQA | FlashMLA SM100, Triton FP8 cache | the fork's Triton bf16 kernel (`triton_sparse_mqa_fwd`) with a bf16 cache; or ML4's gfx90a sparse-MLA kernels | medium: head dim 256 against 64 KB of LDS, so check its block sizes |
-| indexer | DeepGEMM FP8 MQA logits | `dsa_fp8_indexer=False` (bf16) through upstream's `SparseAttnIndexer`, which on ROCm wants aiter. Use ML4's Triton paged logits and `_indexer_reserve` | low to medium: ML4 already did it |
-| MoE (MXFP4) | FlashInfer CuteDSL, cute-dsl W4A8 | 0.30's `triton_unfused` MXFP4 with bf16 activations, ML4's moe_small tiles (no MX split-K in 0.30). Needs squared-ReLU without a gate between the two GEMMs, and the latent projections around them | medium |
+| sparse MQA | FlashMLA SM100, Triton FP8 cache | the fork's Triton bf16 kernel (`triton_sparse_mqa_fwd`) with a bf16 cache. **Runs unchanged** | done |
+| indexer | DeepGEMM FP8 MQA logits | FP8 keys as trained, through 0.30's `SparseAttnIndexer` with ML4's hooks (op without aiter, Triton paged logits, no decode workspace) | done |
+| MoE (MXFP4) | FlashInfer CuteDSL, cute-dsl W4A8 | `lumi_nano/experts.py`: triton_kernels `matmul_ogs` with MXFP4 weights and bf16 activations (as 0.30's `triton_unfused`), clamped squared-ReLU between the GEMMs, in one custom op. ML4's moe_small tiles not yet | done; tiles later |
 | wide residual, clamped ReLU², router top-k | Triton + `tldevice` (libdevice) | the same Triton. Skip their MXFP8 activation casts (`tl.float8e4nv` does not exist on gfx90a) | low |
 | fused all-reduce + wide residual | cute-dsl | plain `tensor_model_parallel_all_reduce` | low |
 | dense layers | MXFP8 GEMMs | bf16 (the fork's `bf16_linears` path) | low |
@@ -116,6 +118,63 @@ Nothing is CUDA-only with no fallback, so the answer is go.
   - `fused_moe.config.RoutedScaleMode`, `router.base_router.get_moe_padding_mask`;
   - `mla.sparse_utils.align_blocks_to_rows`, `attention.ops.common.pack_ue8m0_x4`;
   - `parallel_state.get_dcp_world_size_and_rank` (no DCP).
+
+## Phase 1: the model on vLLM 0.30, checked against torch
+
+**Method.**
+- `ref/nano_ref.py` is a plain-torch Nano written from the fork's code. It recomputes
+  the whole sequence for every token, with experts dequantized to bf16.
+- On the full checkpoint it answers "The capital of France is" with " Paris. It is the
+  largest city in France and one of the most visited cities in the world." Asked for the
+  first five primes (effort low), it gives a short `[THINK]` block and "**2, 3, 5, 7,
+  and 11**".
+- `run_tiny.py` feeds vLLM the same token ids and compares greedy tokens and the
+  logprobs of the reference's top 5 at every step.
+
+**Results** (bf16, BF16 sparse-MQA cache, FP8 indexer keys):
+
+| checkpoint | prompt | TP | mode | greedy agrees | worst step-0 \|Δ logprob\| |
+|---|---|---|---|---|---|
+| first 7 sublayers (`M-M-M*E`) | 6 tokens | 1, 2 | eager | 8/8 | 0.02 |
+| first 7 sublayers | 5501 tokens (top-k selects, chunked prefill) | 1 | eager, piecewise graphs | 4/4 | 0.01 |
+| first 7 sublayers | 6 tokens | 1 | compile; piecewise; full graphs | 8/8 | 0.02 |
+| full | 6 tokens | 2 | eager; full graphs | 16/16 | 0.11 (5th token, at -4.4) |
+
+- On the full model, weights take 27.3 GiB a GCD and the KV cache gets 25 GiB at 0.85
+  utilization. The engine is up in about 5 minutes.
+- **Rough speed** (full graphs, fresh random 512-token prompts, 256 tokens out, nothing
+  tuned): 18.5 tok/s with 1 user, 176 tok/s with 32.
+
+**What it took** (`lumi_nano/hooks.py`; each hook explains itself):
+- **Stubs and grafts** for the NVIDIA-only modules and the fork's small new helpers.
+- **Config:** text only and no quantization config, so the BF16 trunk loads as BF16. The
+  MXFP4 experts load into `experts.py`. The sparse-MQA cache is BF16, since `fp8_ds_mla`
+  needs `float8e4nv`, which gfx90a lacks.
+- **Indexer cache:** 0.30's `get_kv_cache_spec` (as DeepSeek-V3.2's) in place of the
+  fork's `KVCacheLayerConfig`.
+- **Sparse-MQA backend:** registered as 0.30's `CUSTOM` backend. 0.30's enum is fixed; the
+  fork adds names to it.
+- **Block size, multiple of 256 tokens (1024 here):**
+  - 0.30 already has the fork's KV layout API. The mixed page shapes (MQA rows, GDP
+    state, indexer keys) force the block-compact `BLHNC` layout.
+  - There the sparse kernel's block stride spans every layer's page. It must be a whole
+    number of 1024-byte `[K | V]` rows, and the indexer page is 132 bytes a token.
+  - The fork pads each block instead (`block_stride_alignment`), which 0.30 lacks.
+- **torch.compile:**
+  - The SP-residual lookup used a `ContextVar`, which torch 2.13's Dynamo can't trace;
+    SP residual is SM100-only anyway.
+  - The experts run inside one custom op (`vllm::lumi_nano_moe`).
+- **CUDA graphs need `VLLM_USE_BREAKABLE_CUDAGRAPH=1`,** as V4.1's plugin does. Without
+  it the piecewise graphs give wrong tokens.
+
+**Run it:**
+```
+sbatch repro/mistral5_nano_gfx90a/hold_gpu.sh            # 2 GCDs on dev-g
+R=$(readlink -f repro/mistral5_nano_gfx90a); F=/pfs/lustref1/flash/project_462000131/anisrahm
+repro/mistral5_nano_gfx90a/dev.sh python $R/ref/nano_ref.py $F/nano-7sub --tokens 8 --dump $R/out/ref7.json
+DEV_ENV="--env VLLM_USE_BREAKABLE_CUDAGRAPH=1" repro/mistral5_nano_gfx90a/dev.sh \
+  python $R/run_tiny.py $F/nano-7sub $R/out/ref7.json 2 full
+```
 
 ## Chat API (`tools/tok_check.py`, in the container)
 
@@ -149,6 +208,15 @@ Nothing is CUDA-only with no fallback, so the answer is go.
 
 ## Files
 
+- `lumi_nano/`: the plugin. `vendor/` holds the fork's files (`vendor/UPSTREAM`);
+  `hooks.py` adapts them and 0.30 (each hook says why); `experts.py` the MXFP4 experts;
+  `mqa_logits.py`, `paged_logits.py` ML4's indexer kernels.
+- `ref/nano_ref.py`: the pure-torch reference (spread over the visible GCDs).
+- `make_tiny.py`: cuts the checkpoint to its first n sublayers (real weights).
+- `run_tiny.py`: a checkpoint in vLLM against a reference dump; `BENCH=1` adds a rough
+  decode timing. `check_import.py`: the plugin loads and the config adapts.
+- `hold_gpu.sh`, `dev.sh`: hold two dev-g GCDs and run commands on them in the container.
+- `tests/run_ref.sh`: the reference on the full checkpoint (sbatch, 4 GCDs).
 - `tools/import_gap.py`: lists the fork's vllm imports and checks them in a container.
 - `tools/tok_check.py`: tokenizer and reasoning-effort check against the container's
   mistral_common and vLLM.
