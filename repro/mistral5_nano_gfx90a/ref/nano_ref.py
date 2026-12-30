@@ -313,10 +313,17 @@ def main():
     ap.add_argument("--chat", action="store_true")
     ap.add_argument("--effort", default="low")
     ap.add_argument("--tokens", type=int, default=32)
+    ap.add_argument("--ids", help="comma-separated prompt token ids (instead of --prompt)")
+    ap.add_argument("--repeat", type=int, default=1, help="repeat the prompt ids n times")
+    ap.add_argument("--dump", help="write prompt ids, greedy ids and top-20 logprobs (JSON)")
     a = ap.parse_args()
     t0 = time.time()
     model = Nano(a.ckpt, a.devices)
     tok, ids = encode(pathlib.Path(a.ckpt) / "tekken.json", a.prompt, a.chat, a.effort)
+    if a.ids:
+        ids = [int(i) for i in a.ids.split(",")]
+    ids = ids[:1] + ids[1:] * a.repeat  # keep a single BOS
+    steps = []
     print(f"prompt {len(ids)} tokens, {a.devices} devices", flush=True)
     out = []
     for step in range(a.tokens):
@@ -328,10 +335,15 @@ def main():
                                         for v, i in zip(top.values, top.indices)],
                   f"({time.time() - t0:.0f} s incl. load)", flush=True)
         nxt = int(logits[-1].argmax())
+        top = logits[-1].log_softmax(-1).topk(20)
+        steps.append([[int(i), float(v)] for v, i in zip(top.values, top.indices)])
         out.append(nxt)
         if nxt == tok.instruct_tokenizer.tokenizer.eos_id:
             break
     print("GENERATED:", repr(tok.decode(out, special_token_policy="keep")))
+    if a.dump:
+        pathlib.Path(a.dump).write_text(json.dumps({"prompt": ids, "greedy": out,
+                                                    "top20": steps}))
     print(f"REF DONE {time.time() - t0:.0f} s")
 
 
