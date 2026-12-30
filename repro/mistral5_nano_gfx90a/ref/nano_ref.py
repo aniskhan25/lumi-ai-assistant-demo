@@ -10,7 +10,8 @@ real checkpoint by generating text (this file's __main__).
 
 Semantics (fork file in brackets):
 - 72 sublayers from `hybrid_layer_pattern`: a mixer (M = GDP, * = sparse MQA) and at most
-  one FFN (- = dense, E = MoE) form a block [common/layer_pattern.py].
+  one FFN (- = dense, E = MoE) form a block [common/layer_pattern.py]. Checkpoint names use
+  the sublayer index, except that a MoE's weights sit under its mixer's index.
 - Wide residual: 3 streams start as copies of the embedding. A read is
   sum_s sigmoid(read_logit_s) x_s then RMSNorm; a write is
   x_s <- x_s (1 - max_forget sigmoid(-retention_logit_s)) + 2 sigmoid(write_logit_s) u
@@ -252,6 +253,10 @@ class Nano:
     # -- trunk --------------------------------------------------------------------
     def block(self, streams, b, trace=None):
         im, mk, iff, fk = b
+        # The checkpoint stores a MoE's weights under its mixer's sublayer index, a dense
+        # FFN's under its own.
+        if fk == "E":
+            iff = im
         dev = self.w.device_of(f"layers.{im}.x")
         streams = streams.to(dev)
         xm = self.read(streams, f"layers.{im}.attention_connection.reader.read_logit",
