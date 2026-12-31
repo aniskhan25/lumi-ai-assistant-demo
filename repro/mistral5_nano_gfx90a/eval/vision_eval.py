@@ -2,8 +2,8 @@
 
     python vision_eval.py <base url> <model name> <out.json> [N]
 
-1. Sanity on generated images: read a number (small and large image), name a colour and a
-   shape, two images in order. Each reports its image's prompt tokens against mistral_common's
+1. Sanity on generated images: read 8 numbers (4 small, 4 large images; gate 7/8), name a
+   colour and a shape, two images in order (gate: both). Each reports its image's prompt tokens against mistral_common's
    count for Pixtral: ceil(h/28) rows x (ceil(w/28) + 1 break/end), after scaling the
    longer side to at most 1540 px.
 2. CV-Bench (2D + 3D, N items stratified by task): multiple choice, exact letter.
@@ -105,11 +105,13 @@ def expected_tokens(w: int, h: int) -> int:
 # 1. Sanity ---------------------------------------------------------------------------
 def sanity() -> list[dict]:
     base_tokens = chat_full([txt("Hi.")], 1)["usage"]["prompt_tokens"]
+    read = "What number is written in the image? Reply with the number only."
     cases = [  # (images as (w, h, draw), question, groups of accepted words, in order)
-        ([(600, 300, number("48213", 120))], "What number is written in the image? "
-         "Reply with the number only.", [["48213"]]),
-        ([(3000, 2000, number("70591", 600))], "What number is written in the image? "
-         "Reply with the number only.", [["70591"]]),
+        # Reading: 4 numbers small (600 x 300, unscaled) and 4 large (3000 x 2000, scaled
+        # down to 1540 px), gated at 7 of 8 (one misread digit is a model slip, not a fault).
+        *[([(600, 300, number(n, 120))], read, [[n]]) for n in ("48213", "90376", "15824", "63057")],
+        *[([(3000, 2000, number(n, 600))], read, [[n]]) for n in ("70591", "28640", "51937", "84162")],
+        # Colour, shape and image order: all must pass.
         ([(400, 400, shape("circle", "red"))], "What colour is the shape, and what shape is "
          "it? Two words.", [["red"], ["circle"]]),
         ([(400, 400, shape("square", "blue")), (400, 400, shape("triangle", "green"))],
@@ -126,7 +128,8 @@ def sanity() -> list[dict]:
         # the question's own tokens, so compare the image span loosely.
         expect = sum(expected_tokens(w, h) for w, h, _ in images)
         got = r["usage"]["prompt_tokens"] - base_tokens
-        out.append({"want": want, "answer": answer[:200], "ok": ok,
+        out.append({"kind": "read" if question == read else "scene", "want": want,
+                    "answer": answer[:200], "ok": ok,
                     "image_tokens_expected": expect, "prompt_tokens_over_text": got})
         print(f"[{'PASS' if ok else 'FAIL'}] sanity {want}: {answer[:100]!r} "
               f"(image tokens ~{expect}, prompt +{got})", flush=True)
@@ -218,7 +221,10 @@ if N > 0:
     report["cv_bench"] = cv_bench()
     report["docvqa"] = docvqa()
 pathlib.Path(OUT).write_text(json.dumps(report, indent=1, ensure_ascii=False))
+reads = [r["ok"] for r in report["sanity"] if r["kind"] == "read"]
+scenes = [r["ok"] for r in report["sanity"] if r["kind"] == "scene"]
 print("VISION_SUMMARY " + json.dumps({
-    "sanity_ok": sum(r["ok"] for r in report["sanity"]), "sanity_n": len(report["sanity"]),
+    "read_ok": sum(reads), "read_n": len(reads), "scene_ok": sum(scenes), "scene_n": len(scenes),
+    "sanity_pass": sum(reads) >= len(reads) - 1 and all(scenes),
     "cv_bench": round(report["cv_bench"]["summary"]["accuracy"], 4) if N > 0 else None,
     "docvqa_anls": report["docvqa"]["summary"]["anls"] if N > 0 else None}))

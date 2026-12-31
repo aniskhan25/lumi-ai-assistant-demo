@@ -82,7 +82,7 @@ fi
 if [ "${VISION:-0}" = 1 ]; then
   "${RUN[@]}" python "${HERE}/eval/vision_eval.py" "${URL}" "${NAME}" "${LOG}/vision.json" \
     "${VISION_N:-200}" | tee "${LOG}/vision.txt" || STATUS=1
-  grep -q '"sanity_ok": 4, "sanity_n": 4' "${LOG}/vision.txt" || STATUS=1
+  grep -q '"sanity_pass": true' "${LOG}/vision.txt" || STATUS=1
   [ "${VISION_ONLY:-0}" = 1 ] && { echo "VALIDATE STATUS=${STATUS} (results in ${LOG})"; exit "${STATUS}"; }
 fi
 DATA=(--dataset-name random --random-input-len 1024 --random-output-len 512 --ignore-eos)
