@@ -20,6 +20,7 @@ element in the low nibble), w1.weight_scale [4096, 24] (E8M0, per 32); w2.weight
 [768, 2048], w2.weight_scale [768, 128].
 """
 
+import os
 from types import SimpleNamespace
 
 import torch
@@ -144,13 +145,69 @@ class NanoMxfp4Experts(nn.Module):
         routing_data, gather, scatter = make_routing_data(topk_ids, topk_weights, self.num_experts)
         # matmul_ogs writes 3-D outputs [1, rows, cols] (as vLLM's fused OAI experts).
         h = hidden_states.new_empty(1, T * self.top_k, self.local_n)
-        matmul_ogs(hidden_states, self.w1, None, routing_data, gather_indx=gather,
-                   precision_config=self.pc1, y=h)
+        with _tiles(GATE_TILES, T, matmul_ogs):
+            matmul_ogs(hidden_states, self.w1, None, routing_data, gather_indx=gather,
+                       precision_config=self.pc1, y=h)
         h = clamped_relu2(h.view(T * self.top_k, self.local_n), self.clamp_scale)
-        matmul_ogs(h, self.w2, None, routing_data, scatter_indx=scatter,
-                   precision_config=self.pc2, gammas=routing_data.gate_scal,
-                   y=out.view(1, T, self.hidden_size))
+        with _tiles(DOWN_TILES, T, matmul_ogs):
+            matmul_ogs(h, self.w2, None, routing_data, scatter_indx=scatter,
+                       precision_config=self.pc2, gammas=routing_data.gate_scal,
+                       y=out.view(1, T, self.hidden_size))
         return out
+
+
+# Expert GEMM launches by token count (tests/test_moe_matmul.py, job 24800090, TP=2 shapes):
+# (max tokens, (block_m, block_n, block_k, num_warps, num_stages)). triton_kernels' AMD
+# defaults (32x256x128) leave a decode batch on a few workgroups: at one token the down GEMM
+# is 10 experts x 3 column tiles. Per call, default -> table, us: gate 55 -> 21 (1 token),
+# 346 -> 278 (32), 518 -> 417 (64); down 136 -> 33, 431 -> 304, 620 -> 449.
+# VLLM_NANO_MOE_TILES=0 keeps the defaults.
+GATE_TILES = [(1, (16, 32, 128, 2, 2)), (512, (16, 128, 128, 4, 1)), (1 << 30, (32, 256, 128, 8, 1))]
+DOWN_TILES = [(1, (16, 32, 128, 2, 2)), (512, (16, 128, 256, 8, 2)), (1 << 30, (32, 256, 128, 4, 2))]
+_LAUNCH: dict = {}  # num_warps / num_stages for the current call, read by the AMD flags hook
+_OPT_FLAGS = None
+
+
+def _opt_flags(matmul_ogs):
+    """triton_kernels' opt_flags module, with make_default_opt_flags_amd taking _LAUNCH."""
+    global _OPT_FLAGS
+    if _OPT_FLAGS is None:
+        import dataclasses
+        import importlib
+
+        of = importlib.import_module(
+            matmul_ogs.__module__.rsplit(".", 1)[0] + ".matmul_ogs_details.opt_flags")
+        stock = of.make_default_opt_flags_amd
+
+        def make_default_opt_flags_amd(*args, **kwargs):
+            flags = stock(*args, **kwargs)
+            return dataclasses.replace(flags, **_LAUNCH) if _LAUNCH else flags
+
+        of.make_default_opt_flags_amd = make_default_opt_flags_amd
+        _OPT_FLAGS = of
+    return _OPT_FLAGS
+
+
+class _tiles:
+    def __init__(self, table, tokens, matmul_ogs):
+        self.cfg = None
+        if os.environ.get("VLLM_NANO_MOE_TILES", "1") == "1":
+            self.cfg = next(c for m, c in table if tokens <= m)
+            self.of = _opt_flags(matmul_ogs)
+
+    def __enter__(self):
+        if self.cfg is None:
+            return
+        bm, bn, bk, nw, ns = self.cfg
+        self.saved = self.of._opt_flags_constraints
+        self.of._opt_flags_constraints = {**self.saved, "block_m": bm, "block_n": bn, "block_k": bk}
+        _LAUNCH.update(num_warps=nw, num_stages=ns)
+
+    def __exit__(self, *exc):
+        if self.cfg is None:
+            return
+        self.of._opt_flags_constraints = self.saved
+        _LAUNCH.clear()
 
 
 _LAYERS: dict[str, "NanoMxfp4Experts"] = {}
