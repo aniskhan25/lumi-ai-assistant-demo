@@ -3,11 +3,12 @@
 Goal: serve Mistral 5 Nano Preview (`mistralai/NemoChonk-Nano-95B-A7B-Preview`, 95.2B
 parameters, 6.7B active, 1M context) on LUMI-G. It runs through a plugin on LAIF's
 `lumi-multitorch` 20261203 (vLLM 0.30), built the way `prod/mistral-large4-gfx90a`
-(`lumi_ml4`) is. Language model first; vision later.
+(`lumi_ml4`) is. Language model by default; `VISION=1` adds image input.
 
-> **Status (2026-12-31): phase 3 done. Served on TP=2 (one MI250X card) at 51 / 509 / 693
-> tok/s with 1 / 32 / 64 users (phase 2: 28 / 380 / 544), and 66 tok/s at one user with
-> MTP=3. It passes GSM8K 97.5-98 %, needles to 484k tokens, smoke 12/12 and tools 13/13.**
+> **Status (2026-12-31): phase 3 done, vision added. Served on TP=2 (one MI250X card) at
+> 51 / 509 / 693 tok/s with 1 / 32 / 64 users (phase 2: 28 / 380 / 544), and 66 tok/s at
+> one user with MTP=3. It passes GSM8K 97.5-98.5 %, needles to 484k tokens, smoke 12/12 and
+> tools 13/13. With `VISION=1` it also reads images: CV-Bench 88.5 %, DocVQA ANLS 0.939.**
 > Phase 1 matched the full model to a pure-torch reference token for token, under CUDA
 > graphs too.
 > - Phase 0 (no GPU) said go: every NVIDIA-only kernel in Mistral's fork has a Triton or
@@ -267,6 +268,40 @@ Output tok/s, with median TPOT in brackets.
   - The KV cache holds 2.8 M tokens: 5.3 requests at 512k.
   - GSM8K 98 % and tools 13/13 there too. Decode is 47.6 / 478 tok/s at 1 / 32 users.
 
+## Vision (`VISION=1`)
+
+`VISION=1 serve.sh` (or `VLLM_NANO_VISION=1`) serves the checkpoint's 30-layer Pixtral
+encoder too, through the fork's `MistralLarge5ForConditionalGeneration`. Chat requests can
+then carry images (`image_url`, up to 1540 px a side).
+
+**What it took:** no new kernels. vLLM 0.30's `pixtral.py` has its own vision transformer
+for Mistral-format checkpoints and loads the checkpoint's `vision_encoder.*` names as
+they are. It did not import at all, though:
+- the module imports `PixtralRotaryEmbedding` and `position_ids_in_meshgrid` from
+  transformers;
+- LAIF's transformers 5.26 renamed the first and dropped the second;
+- only the HF-format tower uses them.
+
+So `register()` adds placeholders that raise if the HF path is ever used, and the
+`pixtral` stub of phase 1 is gone.
+
+**Checks** (`eval/vision_eval.py`, after DeepSeek-V4.1's; `VISION=1` in `validate.sh`).
+Job 24809089, all other checks and the bench in the same allocation:
+
+| check | result |
+|---|---|
+| generated images: read a 5-digit number, 4 small (600×300) + 4 large (3000×2000, scaled to 1540 px) | 7/8. The model reads "48213" as "482213" every time, on the small image only |
+| generated images: colour and shape, two images in order | 2/2 |
+| image tokens in the prompt | ceil(h/28) rows × (ceil(w/28) + 1), as mistral_common counts them, for every image |
+| CV-Bench (400, 2D + 3D) | 88.5 % (count 76 %, relation 96 %, depth 96 %, distance 86 %) |
+| DocVQA validation (400) | ANLS 0.939 |
+| text: GSM8K, needles, tools | 98.5 %, 12/12, 13/13 (no change) |
+| decode at 1 / 32 / 64 users | 50.5 / 499 / 686 tok/s (51.0 / 509 / 693 without vision, another allocation) |
+
+For scale: DeepSeek-V4.1 scored CV-Bench 86.8 % and DocVQA 0.943 with the same scripts.
+Mistral publishes no vision scores for Nano. The vision weights cost 3.3 GB per GCD: the
+KV cache holds 2.86 M tokens instead of 3.0 M.
+
 ## Chat API (`tools/tok_check.py`, in the container)
 
 - The container's mistral_common 1.13.1 loads Nano's `tekken.json`: v15, 262 144 vocab
@@ -314,7 +349,8 @@ Output tok/s, with median TPOT in brackets.
 - `tests/test_moe_matmul.py` (`run_moe_matmul.sh`): the expert GEMM tile and launch sweep.
 - `tools/prof_summary.py`: kernel time by category from a `PROFILE=1` trace.
 - `validate.sh` options: `CHECKS=0` (bench only), `PROFILE=1`, `BENCH_DATA=gsm8k`,
-  `CONCURRENCIES`, `LONG_LENGTHS`; `serve.sh`: `MTP=N`, `MAX_MODEL_LEN`.
+  `CONCURRENCIES`, `LONG_LENGTHS`, `VISION=1` / `VISION_ONLY=1` (+ `VISION_N`); `serve.sh`:
+  `MTP=N`, `MAX_MODEL_LEN`, `VISION=1`. `eval/vision_eval.py`: the image checks.
 - `tools/import_gap.py`: lists the fork's vllm imports and checks them in a container.
 - `tools/tok_check.py`: tokenizer and reasoning-effort check against the container's
   mistral_common and vLLM.
