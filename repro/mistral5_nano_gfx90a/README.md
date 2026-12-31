@@ -174,6 +174,9 @@ Nothing is CUDA-only with no fallback, so the answer is go.
 ```
 sbatch repro/mistral5_nano_gfx90a/hold_gpu.sh            # 2 GCDs on dev-g
 R=$(readlink -f repro/mistral5_nano_gfx90a); F=/pfs/lustref1/flash/project_462000131/anisrahm
+# the 7-sublayer cut (5.4 GB; deleted after phase 3, recreate it first). On a compute node:
+# the login node fails to mmap the shards.
+repro/mistral5_nano_gfx90a/dev.sh python $R/make_tiny.py $F/NemoChonk-Nano-95B-A7B-Preview $F/nano-7sub
 repro/mistral5_nano_gfx90a/dev.sh python $R/ref/nano_ref.py $F/nano-7sub --tokens 8 --dump $R/out/ref7.json
 DEV_ENV="--env VLLM_USE_BREAKABLE_CUDAGRAPH=1" repro/mistral5_nano_gfx90a/dev.sh \
   python $R/run_tiny.py $F/nano-7sub $R/out/ref7.json 2 full
