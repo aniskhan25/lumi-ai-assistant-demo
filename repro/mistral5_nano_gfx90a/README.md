@@ -5,10 +5,11 @@ parameters, 6.7B active, 1M context) on LUMI-G. It runs through a plugin on LAIF
 `lumi-multitorch` 20261203 (vLLM 0.30), built the way `prod/mistral-large4-gfx90a`
 (`lumi_ml4`) is. Language model first; vision later.
 
-> **Status (2026-12-31): phase 2 done. Served on TP=2 (one MI250X card), it passes
-> GSM8K 98 %, needles 12/12 to 111k tokens, smoke 12/12 and tools 12/13 (the miss was the
-> check: fixed), at 28 / 380 / 544 tok/s with 1 / 32 / 64 users.** Phase 1 matched the
-> full model to a pure-torch reference token for token, under CUDA graphs too.
+> **Status (2026-12-31): phase 3 done. Served on TP=2 (one MI250X card) at 51 / 509 / 693
+> tok/s with 1 / 32 / 64 users (phase 2: 28 / 380 / 544), and 66 tok/s at one user with
+> MTP=3. It passes GSM8K 97.5-98 %, needles to 484k tokens, smoke 12/12 and tools 13/13.**
+> Phase 1 matched the full model to a pure-torch reference token for token, under CUDA
+> graphs too.
 > - Phase 0 (no GPU) said go: every NVIDIA-only kernel in Mistral's fork has a Triton or
 >   torch path next to it.
 > - The licence allows our testing; **production on Aitta needs a decision about the
@@ -210,6 +211,62 @@ got a 400: vLLM 0.30's Mistral parser calls mistral_common 1.13.1's grammar fact
 `force_tool_names`. The MoE op also clears NaN router logits from CUDA-graph pad rows (as
 V4.1's ROUTER_GUARD does).
 
+## Phase 3: speed, MTP, 512k context
+
+The phase 2 profile at one user (job 24796530, `PROFILE=1`) showed where a 65 ms busy
+decode step went. Half of it was all-reduce: ~102 RCCL calls a step at ~335 µs each. Next
+came small elementwise ops (10 ms), then the MXFP4 expert GEMMs (6.9 ms) and
+`pack_bitmatrix` (3.3 ms). Four changes, all on by default:
+
+| change | where | what it does | off switch |
+|---|---|---|---|
+| vLLM's custom all-reduce | `custom_ar.py` (V4.1's, unchanged) | lifts 0.30's MI300-only gate; always copies the input into the uncached IPC buffer, so peers never read stale L2 | `VLLM_NANO_CUSTOM_AR=0` |
+| fused wide residual | `hooks._nano_wide_residual` | lets the fork's Triton write+read+RMSNorm kernel run on ROCm (was gated to CUDA); the all-reduce runs before it, not in it; `libdevice.div_rn`, missing on HIP, becomes `tl.div_rn` | `VLLM_NANO_WIDE_FUSED=0` |
+| `pack_bitmatrix` row blocks | `experts._PackBitmatrix` | 16 rows per program instead of 512 (ML4's and V4.1's fix) | — |
+| MoE tile table | `experts.GATE_TILES` / `DOWN_TILES` | block_m × block_n × block_k, warps and stages by token count, from `tests/test_moe_matmul.py` (job 24800090) | `VLLM_NANO_MOE_TILES=0` |
+
+The defaults use 32×256×128 tiles. At one token the down GEMM then gets 10 experts × 3
+column tiles, 30 workgroups on a 110-CU GCD:
+
+| GEMM, µs per call | 1 token | 32 | 64 | 4096 |
+|---|---|---|---|---|
+| gate [768 → 2048], default → table | 55 → 21 | 346 → 278 | 518 → 417 | 2286 → 2108 |
+| down [2048 → 768], default → table | 136 → 33 | 431 → 304 | 620 → 449 | 2619 → 2154 |
+
+All outputs are bit-identical to the default tiles. `run_tiny.py` gives the same tokens
+and logprobs at TP=2 under `FULL_AND_PIECEWISE` (8/8 on 6 tokens, 4/4 on 5501).
+
+**Results.** Each row is its own allocation, with all checks (smoke, GSM8K, needles,
+tools) unless marked. Decode uses 1024:512 random prompts, or natural GSM8K prompts
+(`BENCH_DATA=gsm8k`, output up to 512, stops at EOS):
+
+| job | config | GSM8K | 1 user | 32 users | 64 users |
+|---|---|---|---|---|---|
+| 24795696 | phase 2 | 98 % | 28.3 (33.9 ms) | 380 (67.5 ms) | 544 (90.4 ms) |
+| 24799808 | + custom AR, wide residual, pack | 98 % | 38.2 (24.9 ms) | 474 (50.5 ms) | 655 (68.5 ms) |
+| 24806085 | + MoE tiles (**default**) | 97.5 % | **51.0** (18.3 ms) | **509** (46.1 ms) | **693** (63.8 ms) |
+| 24806087 | default, natural prompts, no checks | — | 51.3 (18.2 ms) | 392 (52.1 ms) | 515 (58.3 ms) |
+| 24806086 | default + `MTP=3`, natural prompts | 98 % | **65.6** (13.5 ms) | **476** (32.0 ms) | 525 (33.7 ms) |
+
+Output tok/s, with median TPOT in brackets.
+
+- **MTP=3** accepts 2.5 tokens a step on natural text (per position 0.74 / 0.48 / 0.29).
+  - It gains +28 % at 1 user and +21 % at 32. At 64 users it gives nothing, and mean
+    TTFT doubles (24 s against 11.5).
+  - On random-token prompts acceptance falls to 1.9 (job 24796851). Measure speculative
+    decoding on natural prompts.
+  - `serve.sh` captures graphs up to 64 × (1 + MTP) tokens. With sizes up to 64 tokens,
+    32 users ran without graphs.
+- **Profile after (job 24806085, one user):** 21.5 ms busy a step.
+  - The expert GEMMs fell from 6.4 to 1.2 ms and all-reduce from 34 to 3.4 ms.
+  - What is left: small torch elementwise ops (7.4 ms; GDP gate math, routing glue, each
+    ~3.5 µs), dense GEMMs (5.4 ms, wvSplitK) and the LM head. The LM head takes 1.2 ms
+    for 805 MB per rank, about 2× its bandwidth floor.
+- **512k context** (job 24806094, `MAX_MODEL_LEN=524288`): needles 9/9 at 122k / 243k /
+  484k tokens, with TTFT 20 / 44 / 108 s.
+  - The KV cache holds 2.8 M tokens: 5.3 requests at 512k.
+  - GSM8K 98 % and tools 13/13 there too. Decode is 47.6 / 478 tok/s at 1 / 32 users.
+
 ## Chat API (`tools/tok_check.py`, in the container)
 
 - The container's mistral_common 1.13.1 loads Nano's `tekken.json`: v15, 262 144 vocab
@@ -254,6 +311,10 @@ V4.1's ROUTER_GUARD does).
 - `validate.sh`: serve and check (smoke, GSM8K, needles, tools, decode sweep);
   `CHAT_ONLY=1` stops after one printed chat request. `eval/`: ML4's check scripts.
 - `tests/run_ref.sh`: the reference on the full checkpoint (sbatch, 4 GCDs).
+- `tests/test_moe_matmul.py` (`run_moe_matmul.sh`): the expert GEMM tile and launch sweep.
+- `tools/prof_summary.py`: kernel time by category from a `PROFILE=1` trace.
+- `validate.sh` options: `CHECKS=0` (bench only), `PROFILE=1`, `BENCH_DATA=gsm8k`,
+  `CONCURRENCIES`, `LONG_LENGTHS`; `serve.sh`: `MTP=N`, `MAX_MODEL_LEN`.
 - `tools/import_gap.py`: lists the fork's vllm imports and checks them in a container.
 - `tools/tok_check.py`: tokenizer and reasoning-effort check against the container's
   mistral_common and vLLM.

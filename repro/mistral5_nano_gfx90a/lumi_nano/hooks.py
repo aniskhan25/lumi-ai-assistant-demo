@@ -441,8 +441,9 @@ def _nano_wide_residual(module) -> None:
 
     # The kernels call libdevice's div_rn (CUDA's correctly rounded division), which HIP's
     # libdevice lacks; Triton's own tl.div_rn is the same IEEE division on both.
-    # Built from HIP's libdevice under its own name: Triton maps a module *named*
-    # triton.language.extra.libdevice to the backend's libdevice at compile time.
+    # Built from HIP's libdevice: a copy of the generic triton.language.extra.libdevice
+    # with div_rn replaced still failed with the same error (its other entries keep
+    # resolving to the backend module, it seems); this one compiles and matches.
     import triton.language.extra.hip.libdevice as hip_libdevice
 
     shim = types.ModuleType("lumi_nano_tldevice")
