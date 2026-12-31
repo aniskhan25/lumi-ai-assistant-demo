@@ -434,7 +434,17 @@ def _nano_wide_residual(module) -> None:
 
     if os.environ.get("VLLM_NANO_WIDE_FUSED", "1") != "1":
         return
+    import types
+
     from vllm.distributed import tensor_model_parallel_all_reduce
+    from vllm.triton_utils import tl
+
+    # The kernels call libdevice's div_rn (CUDA's correctly rounded division), which HIP's
+    # libdevice lacks; Triton's own tl.div_rn is the same IEEE division on both.
+    shim = types.ModuleType("lumi_nano_tldevice")
+    shim.__dict__.update(vars(module.tldevice))
+    shim.div_rn = tl.div_rn
+    module.tldevice = shim
 
     _source_patch(module, "wide_reads", "current_platform.is_cuda()\n",
                   "(current_platform.is_cuda() or current_platform.is_rocm())\n")
