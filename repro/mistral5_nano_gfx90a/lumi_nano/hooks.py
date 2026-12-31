@@ -8,6 +8,8 @@ Does not import vllm at the top. The indexer hooks are lumi_ml4's
 keys, as ML4's is.
 """
 
+import os
+
 from . import graft
 
 
@@ -314,7 +316,8 @@ _MM_DEFAULTS = {"text_config", "vision_config", "image_token_index", "vision_fea
 
 def _nano_config(module) -> None:
     """Adapt Nano's params.json for gfx90a before the fork's remap runs:
-    - language model only (the Pixtral tower is not ported): drop the vision encoder;
+    - language model only unless VLLM_NANO_VISION=1: drop the vision encoder (with it,
+      the fork's remap builds the Pixtral wrapper, MistralLarge5ForConditionalGeneration);
     - no quantization config: the trunk's BF16 weights load as BF16 (gfx90a has no FP8
       units; their MXFP8 qscale_weight is skipped, the fork's bf16_linears path) and the
       MXFP4 experts load into experts.NanoMxfp4Experts, which needs no config;
@@ -325,15 +328,17 @@ def _nano_config(module) -> None:
 
     def adapt_config_dict(config_dict, defaults, *args, **kwargs):
         if config_dict.get("hybrid_layer_pattern") and config_dict.get("gdp"):
-            config_dict = {k: v for k, v in config_dict.items()
-                           if k not in ("vision_encoder", "quantization", "converted")}
-            mm = dict(config_dict.get("multimodal") or {})
-            mm.pop("vision_encoder_args", None)
-            if "multimodal" in config_dict:
-                config_dict["multimodal"] = mm
+            vision = os.environ.get("VLLM_NANO_VISION", "0") == "1"
+            drop = ("quantization", "converted") + (() if vision else ("vision_encoder",))
+            config_dict = {k: v for k, v in config_dict.items() if k not in drop}
+            if not vision:
+                mm = dict(config_dict.get("multimodal") or {})
+                mm.pop("vision_encoder_args", None)
+                if "multimodal" in config_dict:
+                    config_dict["multimodal"] = mm
+                defaults = {k: v for k, v in (defaults or {}).items() if k not in _MM_DEFAULTS}
             if config_dict.get("dsa"):
                 config_dict["dsa"] = {**config_dict["dsa"], "fp8_kv_cache": False}
-            defaults = {k: v for k, v in (defaults or {}).items() if k not in _MM_DEFAULTS}
         return stock(config_dict, defaults, *args, **kwargs)
 
     module.adapt_config_dict = adapt_config_dict

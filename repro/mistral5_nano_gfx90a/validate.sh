@@ -25,7 +25,11 @@
 # BENCH_DATA=gsm8k: natural prompts (GSM8K test questions 500-1011, "solve it step by
 # step", output capped at 512 but may end at EOS) instead of random tokens, which make
 # speculative decoding look far worse than it is (V4.1: acceptance 1.2-2.4 vs 3.7-4.0).
+# VISION=1: serve with the vision encoder and run eval/vision_eval.py after the checks
+# (generated-image sanity, gated; CV-Bench and DocVQA on VISION_N items each, default 200,
+# reported). VISION_ONLY=1: only that, no other checks or bench.
 set -euo pipefail
+if [ "${VISION_ONLY:-0}" = 1 ]; then export VISION=1 CHECKS=0; fi
 
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
 HERE="${REPO}/repro/mistral5_nano_gfx90a"
@@ -74,6 +78,12 @@ if [ "${CHECKS:-1}" = 1 ]; then
     ${LONG_LENGTHS:-16000 31000 62000 114000} | tee "${LOG}/long.txt" || STATUS=1
   "${RUN[@]}" python "${HERE}/eval/tool_call_check.py" "${URL}" "${NAME}" | tee "${LOG}/tools.txt" \
     || echo "TOOLS FAILED (reported only until phase 3)"
+fi
+if [ "${VISION:-0}" = 1 ]; then
+  "${RUN[@]}" python "${HERE}/eval/vision_eval.py" "${URL}" "${NAME}" "${LOG}/vision.json" \
+    "${VISION_N:-200}" | tee "${LOG}/vision.txt" || STATUS=1
+  grep -q '"sanity_ok": 4, "sanity_n": 4' "${LOG}/vision.txt" || STATUS=1
+  [ "${VISION_ONLY:-0}" = 1 ] && { echo "VALIDATE STATUS=${STATUS} (results in ${LOG})"; exit "${STATUS}"; }
 fi
 DATA=(--dataset-name random --random-input-len 1024 --random-output-len 512 --ignore-eos)
 if [ "${BENCH_DATA:-random}" = gsm8k ]; then

@@ -11,6 +11,8 @@ MODEL="$(readlink -f "${MODEL}")"
 CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 PORT="${PORT:-8000}"
 SPEC=()  # MTP=N: N-token speculation with the checkpoint's MTP head (1 layer, trained depth 3)
+# VISION=1: the Pixtral vision encoder too (images in chat requests), as VLLM_NANO_VISION=1.
+[ "${VISION:-0}" = 1 ] && export VLLM_NANO_VISION=1
 SIZES="1,2,4,8,16,24,32,40,48,56,64"  # CUDA graph batch sizes in tokens: 64 sequences
 if [ -n "${MTP:-}" ]; then
   SPEC=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${MTP}}")

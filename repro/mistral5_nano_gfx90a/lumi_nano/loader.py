@@ -38,9 +38,6 @@ STUBS = frozenset({
     "vllm.models.common.ops.moe_tail_fusion.primitives",
     "vllm.models.kimi_k3.amd.ops.fp4_indexer_prefill",
     "vllm.third_party.flashmla.flash_mla_interface",
-    # LAIF's pixtral.py fails to import with the container's transformers
-    # (PixtralRotaryEmbedding); the ML5 file subclasses it for the vision wrapper only.
-    "vllm.model_executor.models.pixtral",
 })
 
 
