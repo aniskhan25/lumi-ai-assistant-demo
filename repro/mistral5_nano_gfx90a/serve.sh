@@ -11,7 +11,14 @@ MODEL="$(readlink -f "${MODEL}")"
 CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 PORT="${PORT:-8000}"
 SPEC=()  # MTP=N: N-token speculation with the checkpoint's MTP head (1 layer, trained depth 3)
-[ -n "${MTP:-}" ] && SPEC=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${MTP}}")
+SIZES="1,2,4,8,16,24,32,40,48,56,64"  # CUDA graph batch sizes in tokens: 64 sequences
+if [ -n "${MTP:-}" ]; then
+  SPEC=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${MTP}}")
+  # A decode step carries 1 + MTP tokens a sequence: capture up to 64 sequences of those
+  # (with sizes up to 64 tokens only, 32 users ran without graphs: job 24796851).
+  SIZES="$(for n in 1 2 4 8 16 24 32 40 48 56 64; do printf '%s,' $((n * (MTP + 1))); done)"
+  SIZES="${SIZES%,}"
+fi
 [ -f "${MODEL}/params.json" ] || { echo "MODEL=${MODEL}: no params.json"; exit 1; }
 module load Local-LAIF lumi-aif-singularity-bindings >/dev/null 2>&1
 echo "API: http://$(hostname):${PORT}/v1 (ready when the log shows 'Application startup complete')"
@@ -32,7 +39,7 @@ exec srun --ntasks=1 --overlap --kill-on-bad-exit=1 \
     --max-model-len "${MAX_MODEL_LEN:-131072}" --max-num-seqs 64 --max-num-batched-tokens 4096 \
     --gpu-memory-utilization 0.90 \
     --no-enable-prefix-caching \
-    --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[1,2,4,8,16,24,32,40,48,56,64]}' \
+    --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":['"${SIZES}"']}' \
     --enable-prompt-tokens-details \
     --enable-auto-tool-choice --tool-call-parser mistral --reasoning-parser mistral \
     --structured-outputs-config '{"backend":"guidance"}' \

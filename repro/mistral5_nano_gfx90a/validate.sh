@@ -22,6 +22,9 @@
 # CHECKS=0: skip the checks (tuning runs: decode sweep only). PROFILE=1: torch profiler
 # over 64-token decodes at PROF_CONC users (default "1 32"), traces to ${LOG}/prof/c<N>
 # (summarise with tools/prof_summary.py). CONCURRENCIES: the sweep (default "1 32 64").
+# BENCH_DATA=gsm8k: natural prompts (GSM8K test questions 500-1011, "solve it step by
+# step", output capped at 512 but may end at EOS) instead of random tokens, which make
+# speculative decoding look far worse than it is (V4.1: acceptance 1.2-2.4 vs 3.7-4.0).
 set -euo pipefail
 
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
@@ -72,10 +75,21 @@ if [ "${CHECKS:-1}" = 1 ]; then
   "${RUN[@]}" python "${HERE}/eval/tool_call_check.py" "${URL}" "${NAME}" | tee "${LOG}/tools.txt" \
     || echo "TOOLS FAILED (reported only until phase 3)"
 fi
+DATA=(--dataset-name random --random-input-len 1024 --random-output-len 512 --ignore-eos)
+if [ "${BENCH_DATA:-random}" = gsm8k ]; then
+  "${RUN[@]}" python -c "
+import json, sys, pandas as pd
+q = pd.read_parquet(sys.argv[1])['question'].tolist()[500:1012]
+with open(sys.argv[2], 'w') as f:
+    for x in q:
+        f.write(json.dumps({'prompt': x + ' Solve it step by step.'}) + '\n')
+" "${GSM8K}" "${LOG}/bench_gsm8k.jsonl"
+  DATA=(--dataset-name custom --dataset-path "${LOG}/bench_gsm8k.jsonl" --custom-output-len 512)
+fi
 bench() {  # concurrency, prompts, result name, seed
   "${RUN[@]}" vllm bench serve --backend openai-chat --endpoint /v1/chat/completions \
     --base-url "${URL}" --model "${NAME}" --tokenizer "${MODEL}" --tokenizer-mode mistral \
-    --dataset-name random --random-input-len 1024 --random-output-len 512 --ignore-eos \
+    "${DATA[@]}" \
     --num-prompts "$2" --max-concurrency "$1" --seed "$4" \
     --percentile-metrics ttft,tpot,itl,e2el --metric-percentiles 50,99 \
     --save-result --result-dir "${LOG}" --result-filename "$3.json" \
