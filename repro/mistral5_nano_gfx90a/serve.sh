@@ -11,6 +11,11 @@ MODEL="$(readlink -f "${MODEL}")"
 CONTAINER="${CONTAINER:-/appl/local/laifs/containers/lumi-multitorch-u24r72f21m50t213-20261203_155213/lumi-multitorch-full-u24r72f21m50t213-20261203_155213.sif}"
 PORT="${PORT:-8000}"
 SPEC=()  # MTP=N: N-token speculation with the checkpoint's MTP head (1 layer, trained depth 3)
+# PREFIX_CACHING=1: vLLM's prefix caching; the GDP (recurrent) layers run in its 'align' mode,
+# which saves their state at block boundaries during chunked prefill (the fork's own
+# checkpoints ride on its cuDNN prefill, NVIDIA only).
+PREFIX=(--no-enable-prefix-caching)
+[ "${PREFIX_CACHING:-0}" = 1 ] && PREFIX=(--enable-prefix-caching --mamba-cache-mode align)
 # VISION=1: the Pixtral vision encoder too (images in chat requests), as VLLM_NANO_VISION=1.
 [ "${VISION:-0}" = 1 ] && export VLLM_NANO_VISION=1
 SIZES="1,2,4,8,16,24,32,40,48,56,64"  # CUDA graph batch sizes in tokens: 64 sequences
@@ -40,7 +45,7 @@ exec srun --ntasks=1 --overlap --kill-on-bad-exit=1 \
     --tensor-parallel-size 2 \
     --max-model-len "${MAX_MODEL_LEN:-131072}" --max-num-seqs 64 --max-num-batched-tokens 4096 \
     --gpu-memory-utilization 0.90 \
-    --no-enable-prefix-caching \
+    "${PREFIX[@]}" \
     --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":['"${SIZES}"']}' \
     --enable-prompt-tokens-details \
     --enable-auto-tool-choice --tool-call-parser mistral --reasoning-parser mistral \

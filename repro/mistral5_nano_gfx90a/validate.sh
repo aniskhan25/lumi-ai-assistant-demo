@@ -28,6 +28,10 @@
 # VISION=1: serve with the vision encoder and run eval/vision_eval.py after the checks
 # (generated-image sanity, gated; CV-Bench and DocVQA on VISION_N items each, default 200,
 # reported). VISION_ONLY=1: only that, no other checks or bench.
+# PREFIX_CACHING=1: serve with prefix caching and gate on eval/prefix_cache_check.py (V4.1's:
+# hits against two cold runs' spread, then agentic turns) before the other checks.
+# AGENTIC=1: eval/agentic_bench.py after the bench (AGENTIC_CONVS, default "32"; AGENT_* env).
+# Compare PREFIX_CACHING=1 against 0 in separate allocations.
 set -euo pipefail
 if [ "${VISION_ONLY:-0}" = 1 ]; then export VISION=1 CHECKS=0; fi
 
@@ -69,6 +73,10 @@ curl -sS --max-time 300 "${URL}/v1/chat/completions" -H "Content-Type: applicati
 GSM8K="$(ls /scratch/${SLURM_JOB_ACCOUNT}/${USER}/hf-cache/hub/datasets--openai--gsm8k/snapshots/*/main/test-00000-of-00001.parquet | head -n1)"
 STATUS=0
 export PROBE_TEMPLATE_KWARGS=0
+if [ "${PREFIX_CACHING:-0}" = 1 ]; then
+  "${RUN[@]}" python "${HERE}/eval/prefix_cache_check.py" "${URL}" "${NAME}" "${GSM8K}" \
+    ${PREFIX_ARGS:-16000 24 6} | tee "${LOG}/prefix.txt" || STATUS=1
+fi
 if [ "${CHECKS:-1}" = 1 ]; then
   "${RUN[@]}" python "${HERE}/eval/smoke.py" "${URL}" "${NAME}" | tee "${LOG}/smoke.txt" || STATUS=1
   "${RUN[@]}" python "${HERE}/eval/probe.py" --base-url "${URL}" --model "${NAME}" \
@@ -128,6 +136,10 @@ if [ "${PROFILE:-0}" = 1 ]; then
     mkdir -p "${LOG}/prof/c${c}"; find "${LOG}/prof" -maxdepth 1 -type f -exec mv {} "${LOG}/prof/c${c}/" \;
     echo "PROFILE c=${c}: $(ls "${LOG}/prof/c${c}" | wc -l) files"
   done
+fi
+if [ "${AGENTIC:-0}" = 1 ]; then
+  "${RUN[@]}" python "${HERE}/eval/agentic_bench.py" "${URL}" "${NAME}" "${GSM8K}" \
+    "${LOG}/agentic.jsonl" ${AGENTIC_CONVS:-32} | tee "${LOG}/agentic.txt" || STATUS=1
 fi
 echo "VALIDATE STATUS=${STATUS} (results in ${LOG})"
 exit "${STATUS}"
