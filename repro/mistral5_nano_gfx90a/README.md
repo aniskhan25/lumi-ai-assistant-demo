@@ -15,8 +15,9 @@ parameters, 6.7B active, 1M context) on LUMI-G. It runs through a plugin on LAIF
 > graphs too.
 > - Phase 0 (no GPU) said go: every NVIDIA-only kernel in Mistral's fork has a Triton or
 >   torch path next to it.
-> - The licence allows our testing; **production on Aitta needs a decision about the
->   licence first** (see the end).
+> - Licence: the plugin is Apache-2.0, as lumi-dsv41 is. The weights keep Mistral's
+>   licence, and whoever deploys the model decides whether their service needs Mistral's
+>   commercial licence (see the end).
 
 ## The checkpoint
 
@@ -357,24 +358,27 @@ KV cache holds 2.86 M tokens instead of 3.0 M.
   ML4's parser hook (`force_tool_names`, strict required/named, names pinned) and the
   guidance backend should carry over unchanged.
 - The fork requires mistral_common ≥ 2.0.0rc1. We stay on 1.13.1 as long as it encodes
-  requests correctly; phase 3's tool check decides.
-- Recommended sampling: temperature 1.0, top_p 1.0, min_p 0.005.
+  requests correctly; phase## Licence
 
-## Licence (Mistral 5 Ecosystem Open-Weight License, modified MIT)
+Apache-2.0 (`LICENSE`), as lumi-dsv41. `lumi_nano/vendor` holds files from Mistral's vLLM
+fork (Apache-2.0, see `NOTICE`).
+
+The model weights are not part of the plugin. Mistral distributes them under the Mistral 5
+Ecosystem Open-Weight License (`LICENSE.md` in the checkpoint), a modified MIT licence.
+Whoever deploys the model checks it against their service:
 
 - **Section 3(a)** exempts internal use "on a temporary basis and solely to test, evaluate
-  or benchmark", as long as no third party gets access. That covers phases 1–4 on LUMI.
-- **Section 2** requires a separate commercial licence before any use by a licensee that
-  "operates a Model as a Service business", or that has over $1B revenue.
-  - "Model as a Service" means giving a third party access to the model through an API in
-    a way that gives them meaningful control over inputs and parameters.
-  - Aitta's OpenAI-compatible API matches that description. Whether CSC operates it as a
-    "business" is a question for CSC's legal team or for Mistral (contact form).
-  - Production waits for that answer, and the question takes time, so it is worth asking
+  or benchmark", as long as no third party gets access. That covers our work on LUMI.
+- **Section 2** requires a separate commercial licence from Mistral before any use by a
+  licensee that "operates a Model as a Service business" (third parties get API access
+  with meaningful control over inputs and parameters), or that has over $1B revenue.
+
+uction waits for that answer, and the question takes time, so it is worth asking
     now.
 
 ## Files
 
+- `LICENSE`, `NOTICE`: Apache-2.0 for the plugin; the vendored files' origin.
 - `lumi_nano/`: the plugin. `vendor/` holds the fork's files (`vendor/UPSTREAM`);
   `hooks.py` adapts them and 0.30 (each hook says why); `experts.py` the MXFP4 experts;
   `mqa_logits.py`, `paged_logits.py` ML4's indexer kernels.

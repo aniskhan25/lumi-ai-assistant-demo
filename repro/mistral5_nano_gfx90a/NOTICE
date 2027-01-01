@@ -1,0 +1,12 @@
+lumi_nano: a vLLM plugin that serves Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview) on LUMI-G
+(AMD MI250X, gfx90a).
+
+This product includes software from the vLLM project (https://github.com/vllm-project/vllm),
+licensed under the Apache License, Version 2.0: the files under lumi_nano/vendor are copies
+from Mistral's vLLM fork, mistral/Mistral5-NemoChonk-Preview at commit 16916ca (upstream
+vllm-project/vllm at 5443de9e), listed in lumi_nano/vendor/UPSTREAM, each with its SPDX
+licence header. The plugin changes their behaviour at import time (lumi_nano/hooks.py,
+graft.py). Copyright contributors to the vLLM project.
+
+The model weights are not part of this product. They are distributed by Mistral AI under the
+Mistral 5 Ecosystem Open-Weight License (LICENSE.md in the checkpoint).
