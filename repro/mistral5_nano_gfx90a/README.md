@@ -5,6 +5,13 @@ parameters, 6.7B active, 1M context) on LUMI-G. It runs through a plugin on LAIF
 `lumi-multitorch` 20261203 (vLLM 0.30), built the way `prod/mistral-large4-gfx90a`
 (`lumi_ml4`) is. Language model by default; `VISION=1` adds image input.
 
+> **Released (2027-01-02): `lumi-mistral5-nano` 0.1.0 on CSC GitLab
+> (`anisrahm/lumi-mistral5-nano`, internal; wheel in its PyPI registry).** The plugin code
+> from this branch (757296d) as a wheel and derived image, with a standalone `serve.sh`:
+> prefix caching on, MTP off (with MTP, a draft the request grammar rejects ends the
+> request early; job 24850534). Validated from the image with `validate.sh RELEASE=...`
+> (jobs 24845181-3, 24850533-5).
+>
 > **Status (2026-12-31): phase 3 done, vision added. Served on TP=2 (one MI250X card) at
 > 51 / 509 / 693 tok/s with 1 / 32 / 64 users (phase 2: 28 / 380 / 544), and 66 tok/s at
 > one user with MTP=3. It passes GSM8K 97.5-98.5 %, needles to 484k tokens, smoke 12/12 and
@@ -307,8 +314,9 @@ The answers are right 91–92 % of the time either way, with no preemptions.
 
 **Cost when nothing repeats** (the random-prompt bench, same two jobs): 50.1 / 482 / 619
 tok/s with caching against 50.6 / 498 / 669 without, at 1 / 32 / 64 users (−1 / −3 /
-−7 %). Align mode splits each prefill at block boundaries. It is opt-in, as on V4.1;
-for multi-turn chat and agents it pays back many times over.
+−7 %). Align mode splits each prefill at block boundaries. It is opt-in here; the release's
+`serve.sh` turns it on by default, as V4.1's does, since for multi-turn chat and agents
+it pays back many times over.
 
 ## Vision (`VISION=1`)
 
