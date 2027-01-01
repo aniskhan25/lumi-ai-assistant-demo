@@ -15,9 +15,14 @@
 #   sbatch repro/mistral5_nano_gfx90a/validate.sh [extra vllm serve arguments]
 #
 # Gates: smoke, GSM8K 200 (4096 tokens, 64 concurrent), needles at LONG_LENGTHS (default
-# 16k / 31k / 62k / 114k). Reported, not gated yet (phase 3): tool calls and reasoning
-# effort, decode sweep at 1 / 32 / 64 users (1024:512 random prompts, a fresh --seed per
-# phase so no phase reuses another's prompts).
+# 16k / 31k / 62k / 114k), tool calls and reasoning effort. Reported: decode sweep at
+# 1 / 32 / 64 users (1024:512 random prompts, a fresh --seed per phase so no phase reuses
+# another's prompts).
+#
+# RELEASE=/path/to/lumi-mistral5-nano: check the release as users run it: its serve.sh,
+# unchanged, from its image (lumi-mistral5-nano.sif), with its defaults (MTP=3, prefix
+# caching on, so the prefix check runs unless PREFIX_CACHING=0). The checks run from the
+# same image.
 #
 # CHECKS=0: skip the checks (tuning runs: decode sweep only). PROFILE=1: torch profiler
 # over 64-token decodes at PROF_CONC users (default "1 32"), traces to ${LOG}/prof/c<N>
@@ -43,10 +48,19 @@ NAME=mistral-5-nano
 LOG="${REPO}/benchmarks/results/nano/validate_${SLURM_JOB_ID}"
 mkdir -p "${LOG}"
 git -C "${REPO}" log --oneline -1 | tee "${LOG}/commit.txt"
+if [ -n "${RELEASE:-}" ]; then
+  export PREFIX_CACHING="${PREFIX_CACHING:-1}"
+  git -C "${RELEASE}" log --oneline -1 | tee "${LOG}/release_commit.txt"
+fi
 
 EXTRA=()
 [ "${PROFILE:-0}" = 1 ] && EXTRA+=(--profiler-config "{\"profiler\":\"torch\",\"torch_profiler_dir\":\"${LOG}/prof\",\"torch_profiler_with_stack\":false,\"ignore_frontend\":true,\"delay_iterations\":4}")
-MODEL="${MODEL}" bash "${HERE}/serve.sh" "${EXTRA[@]}" "$@" > "${LOG}/server.log" 2>&1 &
+if [ -n "${RELEASE:-}" ]; then
+  (cd "${RELEASE}" && SLURM_SUBMIT_DIR="${RELEASE}" MODEL="${MODEL}" \
+    bash serve.sh ${EXTRA[@]+"${EXTRA[@]}"} "$@") > "${LOG}/server.log" 2>&1 &
+else
+  MODEL="${MODEL}" bash "${HERE}/serve.sh" ${EXTRA[@]+"${EXTRA[@]}"} "$@" > "${LOG}/server.log" 2>&1 &
+fi
 SERVER=$!
 trap 'kill ${SERVER} 2>/dev/null || true' EXIT
 URL="http://$(hostname):8000"
@@ -65,6 +79,7 @@ grep -hE "GPU KV cache size|Maximum concurrency|Model loading took|Available KV 
 module load Local-LAIF lumi-aif-singularity-bindings >/dev/null 2>&1
 # The plugin on PYTHONPATH: vllm bench loads the tokenizer through Nano's config.
 RUN=(singularity exec -B /pfs --env "PYTHONPATH=${HERE}:/opt/venv/lib/python3.12/site-packages" "${CONTAINER}")
+[ -n "${RELEASE:-}" ] && RUN=(singularity exec -B /pfs "${RELEASE}/lumi-mistral5-nano.sif")
 echo "=== one chat request (body on error) ==="
 curl -sS --max-time 300 "${URL}/v1/chat/completions" -H "Content-Type: application/json" \
   -d '{"model":"'"${NAME}"'","messages":[{"role":"user","content":"What is 2+2? Answer briefly."}],"max_tokens":256,"reasoning_effort":"low"}' \
@@ -84,8 +99,7 @@ if [ "${CHECKS:-1}" = 1 ]; then
     --timeout 3600 --out "${LOG}/probe.json" || STATUS=1
   "${RUN[@]}" python "${HERE}/eval/long_context_check.py" "${URL}" "${NAME}" "${GSM8K}" \
     ${LONG_LENGTHS:-16000 31000 62000 114000} | tee "${LOG}/long.txt" || STATUS=1
-  "${RUN[@]}" python "${HERE}/eval/tool_call_check.py" "${URL}" "${NAME}" | tee "${LOG}/tools.txt" \
-    || echo "TOOLS FAILED (reported only until phase 3)"
+  "${RUN[@]}" python "${HERE}/eval/tool_call_check.py" "${URL}" "${NAME}" | tee "${LOG}/tools.txt" || STATUS=1
 fi
 if [ "${VISION:-0}" = 1 ]; then
   "${RUN[@]}" python "${HERE}/eval/vision_eval.py" "${URL}" "${NAME}" "${LOG}/vision.json" \
