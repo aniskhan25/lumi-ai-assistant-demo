@@ -358,7 +358,10 @@ KV cache holds 2.86 M tokens instead of 3.0 M.
   ML4's parser hook (`force_tool_names`, strict required/named, names pinned) and the
   guidance backend should carry over unchanged.
 - The fork requires mistral_common ≥ 2.0.0rc1. We stay on 1.13.1 as long as it encodes
-  requests correctly; phase## Licence
+  requests correctly; phase 3's tool check decides.
+- Recommended sampling: temperature 1.0, top_p 1.0, min_p 0.005.
+
+## Licence
 
 Apache-2.0 (`LICENSE`), as lumi-dsv41. `lumi_nano/vendor` holds files from Mistral's vLLM
 fork (Apache-2.0, see `NOTICE`).
@@ -372,9 +375,6 @@ Whoever deploys the model checks it against their service:
 - **Section 2** requires a separate commercial licence from Mistral before any use by a
   licensee that "operates a Model as a Service business" (third parties get API access
   with meaningful control over inputs and parameters), or that has over $1B revenue.
-
-uction waits for that answer, and the question takes time, so it is worth asking
-    now.
 
 ## Files
 
