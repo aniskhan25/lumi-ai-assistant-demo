@@ -8,7 +8,9 @@ parameters, 6.7B active, 1M context) on LUMI-G. It runs through a plugin on LAIF
 > **Status (2026-12-31): phase 3 done, vision added. Served on TP=2 (one MI250X card) at
 > 51 / 509 / 693 tok/s with 1 / 32 / 64 users (phase 2: 28 / 380 / 544), and 66 tok/s at
 > one user with MTP=3. It passes GSM8K 97.5-98.5 %, needles to 484k tokens, smoke 12/12 and
-> tools 13/13. With `VISION=1` it also reads images: CV-Bench 88.5 %, DocVQA ANLS 0.939.**
+> tools 13/13. With `VISION=1` it also reads images: CV-Bench 88.5 %, DocVQA ANLS 0.939.
+> With `PREFIX_CACHING=1`, agentic load (32 conversations, 8–30k-token contexts) runs at
+> 156 output tok/s instead of 27.**
 > Phase 1 matched the full model to a pure-torch reference token for token, under CUDA
 > graphs too.
 > - Phase 0 (no GPU) said go: every NVIDIA-only kernel in Mistral's fork has a Triton or
@@ -271,6 +273,42 @@ Output tok/s, with median TPOT in brackets.
   - The KV cache holds 2.8 M tokens: 5.3 requests at 512k.
   - GSM8K 98 % and tools 13/13 there too. Decode is 47.6 / 478 tok/s at 1 / 32 users.
 
+## Prefix caching (`PREFIX_CACHING=1`)
+
+`PREFIX_CACHING=1 serve.sh` turns on vLLM's prefix caching. The GDP layers are recurrent, so
+a cache hit also needs their state at the hit's end. vLLM 0.30's `align` mode
+(`--mamba-cache-mode align`) saves it at every block boundary (1024 tokens) during chunked
+prefill. The fork emits those states from its cuDNN prefill without splitting prefills;
+that path is NVIDIA-only, and the fork falls back to align mode elsewhere. No code
+changes were needed.
+
+**Correctness** (`eval/prefix_cache_check.py`, V4.1's, gated with `PREFIX_CACHING=1`; jobs
+24837697 and 24839672):
+- 24 prompts of ~17.5k tokens, each sent cold twice and then as a hit.
+  - Hits agree with cold runs as closely as two cold runs agree with each other: 71.8
+    against 78.3 tokens shared from the start, and a first-token logprob gap of 0.044
+    against 0.048. Both answer 22/24 right.
+  - 17,408 tokens come from the cache, and time to first token falls from 3.0 s to 0.21 s.
+- Two conversations resending a growing ~9.5k-token context get 8.7–9.2k tokens from the
+  cache, with time to first token 0.2–0.4 s instead of 1.7 s. Each last turn gives the
+  same tokens when sent cold (164/164, 136/136).
+- With caching, GSM8K 98 %, needles 12/12 and tools 13/13 are unchanged.
+
+**Agentic load** (`eval/agentic_bench.py`, `AGENTIC=1`: conversations resending 8–30k-token
+contexts, 15-minute windows; one allocation each):
+
+| conversations | no caching (24839673) | caching (24839672) | median TTFT, no caching → caching | from cache |
+|---|---|---|---|---|
+| 32 | 27 tok/s | **156 tok/s** (5.8×) | 19–70 s → 1.1–1.3 s | 86 % |
+| 64 | 36 tok/s | **183 tok/s** (5.1×) | 64–123 s → 1.5–2.1 s | 87 % |
+
+The answers are right 91–92 % of the time either way, with no preemptions.
+
+**Cost when nothing repeats** (the random-prompt bench, same two jobs): 50.1 / 482 / 619
+tok/s with caching against 50.6 / 498 / 669 without, at 1 / 32 / 64 users (−1 / −3 /
+−7 %). Align mode splits each prefill at block boundaries. It is opt-in, as on V4.1;
+for multi-turn chat and agents it pays back many times over.
+
 ## Vision (`VISION=1`)
 
 `VISION=1 serve.sh` (or `VLLM_NANO_VISION=1`) serves the checkpoint's 30-layer Pixtral
@@ -352,8 +390,11 @@ KV cache holds 2.86 M tokens instead of 3.0 M.
 - `tests/test_moe_matmul.py` (`run_moe_matmul.sh`): the expert GEMM tile and launch sweep.
 - `tools/prof_summary.py`: kernel time by category from a `PROFILE=1` trace.
 - `validate.sh` options: `CHECKS=0` (bench only), `PROFILE=1`, `BENCH_DATA=gsm8k`,
-  `CONCURRENCIES`, `LONG_LENGTHS`, `VISION=1` / `VISION_ONLY=1` (+ `VISION_N`); `serve.sh`:
-  `MTP=N`, `MAX_MODEL_LEN`, `VISION=1`. `eval/vision_eval.py`: the image checks.
+  `CONCURRENCIES`, `LONG_LENGTHS`, `VISION=1` / `VISION_ONLY=1` (+ `VISION_N`),
+  `PREFIX_CACHING=1` (+ `PREFIX_ARGS`), `AGENTIC=1` (+ `AGENTIC_CONVS`, `AGENT_*`);
+  `serve.sh`: `MTP=N`, `MAX_MODEL_LEN`, `VISION=1`, `PREFIX_CACHING=1`.
+  `eval/vision_eval.py`: the image checks; `eval/prefix_cache_check.py` (V4.1's) and
+  `eval/agentic_bench.py` (ML4's): prefix caching.
 - `tools/import_gap.py`: lists the fork's vllm imports and checks them in a container.
 - `tools/tok_check.py`: tokenizer and reasoning-effort check against the container's
   mistral_common and vLLM.
